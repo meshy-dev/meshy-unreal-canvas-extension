@@ -1,0 +1,21 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-login",
+  "label": "Meshy Sign In",
+  "category": "worker",
+  "capabilities": [
+    "meshy-login"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-login",
+    "inputs": {},
+    "outputs": {
+      "text": "text"
+    }
+  }
+}

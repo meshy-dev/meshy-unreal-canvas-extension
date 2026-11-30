@@ -1,0 +1,46 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The worker, the sign-in and the MCP client, offline, plus every worker call checked
+      # against the saved copy of the hosted MCP's tools/list.
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Contract report against the saved tools/list
+        run: python publishing/check_mcp_contract.py --tools tests/fixtures/hosted-tools.json
+
+      - name: The card module parses
+        run: node --check dist/index.js
+
+      - name: Check that the version, changelog and release tag agree
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python publishing/check_version.py

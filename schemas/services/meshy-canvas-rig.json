@@ -1,0 +1,57 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-rig",
+  "label": "Meshy Auto-Rig (Meshy account)",
+  "category": "rigging",
+  "capabilities": [
+    "mesh2rig"
+  ],
+  "auth": "none",
+  "version": 1,
+  "modelId": "meshy-canvas-rig-model",
+  "provider": "meshy-canvas",
+  "params": [
+    {
+      "type": "number",
+      "key": "height_meters",
+      "label": "Height (m)",
+      "min": 0.1,
+      "max": 10,
+      "step": 0.1,
+      "default": 1.7
+    },
+    {
+      "type": "select",
+      "key": "animation",
+      "label": "Result",
+      "default": "",
+      "options": [
+        {
+          "value": "",
+          "label": "Rigged character"
+        },
+        {
+          "value": "walking",
+          "label": "Walking animation"
+        },
+        {
+          "value": "running",
+          "label": "Running animation"
+        }
+      ]
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-rig",
+    "inputs": {
+      "mesh": "{{inputs.mesh}}",
+      "height_meters": "{{params.height_meters}}",
+      "animation": "{{params.animation}}"
+    },
+    "outputs": {
+      "mesh": "glb_path"
+    }
+  }
+}

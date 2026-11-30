@@ -1,0 +1,9 @@
+{
+  "kind": "model",
+  "id": "meshy-canvas-rig-model",
+  "displayName": "Meshy Auto-Rig (Meshy account)",
+  "category": "rigging",
+  "capabilities": [
+    "mesh2rig"
+  ]
+}

@@ -1,0 +1,351 @@
+import { createElement as h } from "react";
+import {
+  registerNodeKind, baseNode, pin, runWorkerJob, loadSignal,
+  ParamRow, CustomSelect, CheckboxParamInput, NumericParamInput, inputStyle, useParamHelpers,
+} from "@merlin/plugin-api";
+
+// --- Sign-in notice -------------------------------------------------------------------------------------------------
+// Sign-in happens in the browser the worker opens. Canvas shows a worker's stage on the card, where a long link is
+// cut short, so the sign-in stages also get a notice at the top of the window whose text can be selected and copied.
+const SIGN_IN = /^(Approve Unreal Canvas on the Meshy page in your browser|Waiting for you to approve Unreal Canvas on the Meshy page|Open this link to sign in to Meshy: (https:\/\/\S+))$/;
+let banner;
+let bannerRun;
+let bannerTimer;
+
+function hideBanner() {
+  clearTimeout(bannerTimer);
+  banner?.remove();
+  banner = undefined;
+  bannerRun = undefined;
+}
+
+function onServiceProgress(event) {
+  const detail = event?.detail;
+  const run = detail?.execution_id;
+  if (!run || typeof detail.status !== "string") return;
+  const match = SIGN_IN.exec(detail.status);
+  if (!match) {
+    if (bannerRun === run) hideBanner();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement("aside");
+    banner.setAttribute("role", "status");
+    banner.style.cssText = "position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;" +
+      "max-width:min(720px,90vw);overflow-wrap:anywhere;background:#1d1f24;color:#f4f4f5;padding:12px 18px;" +
+      "border:1px solid #c6f432;border-radius:8px;font:14px/1.4 sans-serif;user-select:text";
+    document.body.append(banner);
+  }
+  bannerRun = run;
+  const text = match[2]
+    ? `Meshy sign-in: open this link in your browser and approve Unreal Canvas. ${match[2]}`
+    : "Meshy sign-in: approve Unreal Canvas on the Meshy page that opened in your browser.";
+  if (banner.textContent !== text) banner.textContent = text;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, 10 * 60 * 1000);
+}
+
+window.addEventListener("services-progress", onServiceProgress, { signal: loadSignal });
+loadSignal.addEventListener("abort", hideBanner, { once: true });
+
+const COLOR = "#c6f432";
+
+// A wired file reaches an adapter as a path or a Blob; runWorkerJob takes paths and blob: URLs (it stages those).
+function workerInput(value, made) {
+  if (Array.isArray(value)) value = value[0];
+  if (value instanceof Blob) {
+    const url = URL.createObjectURL(value);
+    made.push(url);
+    return url;
+  }
+  return typeof value === "string" ? value : "";
+}
+
+// Run one worker job for a card that makes a mesh, and hand Canvas the GLB.
+async function runMeshJob(schema, body, { node, signal, onProgress, canvasId, requireReviewedModels }, made = []) {
+  try {
+    const result = await runWorkerJob(schema, body,
+      { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
+    if (!result.mesh) throw new Error("Meshy returned no model.");
+    return { outputFilePaths: { "output.glb": result.mesh } };
+  } finally {
+    made.forEach((url) => URL.revokeObjectURL(url));
+  }
+}
+const note = (text) => h("p", {
+  style: { margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--color-text-secondary)" },
+}, text);
+
+// --- Text to 3D ------------------------------------------------------------------------------------------------------
+// Canvas 0.21's Mesh card hands a plugin worker one source image and nothing else, so text to 3D is a card of its own.
+// On a canvas a card has no pins and runs from its settings; in a graph, a wired prompt replaces the typed one.
+const TEXT_DEFAULTS = {
+  prompt: "", ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
+  topology: "triangle", target_polycount: 0, pose_mode: "none",
+};
+const MODELS = [
+  { value: "latest", label: "Meshy latest" },
+  { value: "meshy-7.1", label: "Meshy 7.1" },
+  { value: "meshy-6", label: "Meshy 6" },
+  { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
+  { value: "meshy-t2.5", label: "Meshy T2.5 (low poly)" },
+  { value: "meshy-t2", label: "Meshy T2 (low poly, fast)" },
+];
+const TOPOLOGY = [{ value: "triangle", label: "Triangles" }, { value: "quad", label: "Quads (remeshes)" }];
+const POSES = [
+  { value: "none", label: "As described" }, { value: "t-pose", label: "T-pose (to rig)" },
+  { value: "a-pose", label: "A-pose" },
+];
+
+function TextEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...TEXT_DEFAULTS, ...node.params };
+  const lowPoly = String(p.ai_model).startsWith("meshy-t");
+  const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    row("Prompt", "prompt", h("textarea", {
+      value: p.prompt, rows: 3, maxLength: 800, placeholder: "What to model, up to 800 characters",
+      style: { ...inputStyle, width: "100%", resize: "vertical" },
+      onChange: (e) => setParam("prompt", e.target.value),
+    })),
+    row("Model", "ai_model", h(CustomSelect, { value: p.ai_model, options: MODELS, onChange: (v) => setParam("ai_model", v) })),
+    row("Texture", "should_texture", h(CheckboxParamInput, {
+      checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
+    })),
+    p.should_texture && row("PBR maps", "enable_pbr", h(CheckboxParamInput, {
+      checked: !!p.enable_pbr, ariaLabel: "PBR maps", onChange: (v) => setParam("enable_pbr", v),
+    })),
+    p.should_texture && row("Texture prompt", "texture_prompt", h("input", {
+      value: p.texture_prompt, maxLength: 800, placeholder: "Optional: how the texture should look",
+      style: { ...inputStyle, width: "100%" }, onChange: (e) => setParam("texture_prompt", e.target.value),
+    })),
+    !lowPoly && row("Topology", "topology", h(CustomSelect, {
+      value: p.topology, options: TOPOLOGY, onChange: (v) => setParam("topology", v),
+    })),
+    row("Face count", "target_polycount", h(NumericParamInput, {
+      value: p.target_polycount || undefined, placeholder: "Model default", min: 100,
+      max: lowPoly ? 30000 : 300000, step: 1000, integer: true, ariaLabel: "Face count",
+      onCommit: (v) => setParam("target_polycount", v), onClear: () => setParam("target_polycount", 0),
+    })),
+    row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
+    note(p.should_texture
+      ? "Meshy makes an untextured preview, then textures it: both steps spend credits."
+      : "Makes Meshy's untextured preview."));
+}
+
+registerNodeKind({
+  kind: "meshyCanvas.text",
+  editor: TextEditor,
+  meta: {
+    label: "Meshy Text to 3D", color: COLOR, category: "Generate",
+    description: "Make a 3D model (GLB) from a text prompt of up to 800 characters with your Meshy account. " +
+      "Textured by default (a preview, then a texture). For a character you will rig, set pose_mode to t-pose " +
+      "instead of describing the pose in the prompt. Quads or a face count remesh the model.",
+  },
+  factory: (position = { x: 0, y: 0 }) => baseNode("meshyCanvas.text", "Meshy Text to 3D", position,
+    [pin("prompt", "text", "input"), pin("mesh", "mesh", "output")], { ...TEXT_DEFAULTS }),
+  traits: { isGeneration: true, canvasPlacement: true },
+  adapter: {
+    handles: ["meshyCanvas.text"],
+    async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
+      if (live) throw new Error("Run Meshy Text to 3D once, outside the live loop.");
+      const wired = typeof inputs?.prompt === "string" ? inputs.prompt.trim() : "";
+      const prompt = wired || String(node.params.prompt ?? "").trim();
+      if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
+      const result = await runWorkerJob("meshy-canvas-text",
+        { params: { ...TEXT_DEFAULTS, ...node.params, prompt } },
+        { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
+      if (!result.mesh) throw new Error("Meshy returned no model.");
+      return { outputFilePaths: { "output.glb": result.mesh } };
+    },
+  },
+});
+
+// --- Multi-view to 3D ----------------------------------------------------------------------------------------------
+// Canvas 0.21's Mesh card hands a plugin's model its front picture alone, so several views of one object come in
+// through a card of their own, one pin per view. A card on a canvas has no pins: wire this one in a Graph.
+const VIEW_PINS = [["front", "Front"], ["view2", "View 2"], ["view3", "View 3"], ["view4", "View 4"]];
+const MULTI_DEFAULTS = {
+  ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
+  topology: "triangle", target_polycount: 0, pose_mode: "none",
+};
+const MULTI_MODELS = [
+  { value: "latest", label: "Meshy latest" },
+  { value: "meshy-6", label: "Meshy 6" },
+  { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
+];
+
+function MultiViewEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...MULTI_DEFAULTS, ...node.params };
+  const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note("Wire two to four pictures of the same object from different sides, the front first."),
+    row("Model", "ai_model", h(CustomSelect, { value: p.ai_model, options: MULTI_MODELS, onChange: (v) => setParam("ai_model", v) })),
+    row("Texture", "should_texture", h(CheckboxParamInput, {
+      checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
+    })),
+    p.should_texture && row("PBR maps", "enable_pbr", h(CheckboxParamInput, {
+      checked: !!p.enable_pbr, ariaLabel: "PBR maps", onChange: (v) => setParam("enable_pbr", v),
+    })),
+    p.should_texture && row("Texture prompt", "texture_prompt", h("input", {
+      value: p.texture_prompt, maxLength: 800, placeholder: "Optional: how the texture should look",
+      style: { ...inputStyle, width: "100%" }, onChange: (e) => setParam("texture_prompt", e.target.value),
+    })),
+    row("Topology", "topology", h(CustomSelect, { value: p.topology, options: TOPOLOGY, onChange: (v) => setParam("topology", v) })),
+    row("Face count", "target_polycount", h(NumericParamInput, {
+      value: p.target_polycount || undefined, placeholder: "Model default", min: 100, max: 300000, step: 1000,
+      integer: true, ariaLabel: "Face count",
+      onCommit: (v) => setParam("target_polycount", v), onClear: () => setParam("target_polycount", 0),
+    })),
+    row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })));
+}
+
+registerNodeKind({
+  kind: "meshyCanvas.multiview",
+  editor: MultiViewEditor,
+  meta: {
+    label: "Meshy Multi-View to 3D", color: COLOR, category: "Generate",
+    description: "Make one textured 3D model (GLB) from two to four pictures of the same object, front first, " +
+      "with your Meshy account. For a character you will rig, set pose_mode to t-pose.",
+  },
+  factory: (position = { x: 0, y: 0 }) => baseNode("meshyCanvas.multiview", "Meshy Multi-View to 3D", position, [
+    ...VIEW_PINS.map(([name, label]) => pin(name, "image", "input", { label })),
+    pin("mesh", "mesh", "output"),
+  ], { ...MULTI_DEFAULTS }),
+  traits: { isGeneration: true },
+  adapter: {
+    handles: ["meshyCanvas.multiview"],
+    async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
+      if (live) throw new Error("Run Meshy Multi-View to 3D once, outside the live loop.");
+      const made = [];
+      const views = {};
+      VIEW_PINS.forEach(([name], i) => {
+        const value = workerInput(inputs?.[name], made);
+        if (value) views[`view${i + 1}`] = value;  // an unwired view is left out, not sent empty
+      });
+      if (Object.values(views).filter(Boolean).length < 2) {
+        throw new Error("Wire two to four views of the same object into Meshy Multi-View to 3D, front first.");
+      }
+      return runMeshJob("meshy-canvas-multiview", { inputs: views, params: { ...MULTI_DEFAULTS, ...node.params } },
+        { node, signal, onProgress, canvasId, requireReviewedModels }, made);
+    },
+  },
+});
+
+// --- Remesh and Retexture ------------------------------------------------------------------------------------------
+// Post-processing cards for a Graph: each takes a mesh on its pin. Remesh needs a model this plugin made (Meshy remeshes
+// its own tasks); Retexture takes any mesh, uploading it unless it is an untextured Meshy model.
+const REMESH_DEFAULTS = { topology: "quad", target_polycount: 30000 };
+const RETEXTURE_DEFAULTS = { texture_prompt: "", ai_model: "meshy-7", enable_pbr: true, texture_resolution: "2k" };
+const TEXTURE_MODELS = [
+  { value: "meshy-7", label: "Meshy 7 texture (PBR, up to 8K)" },
+  { value: "meshy-6", label: "Meshy 6 texture" },
+  { value: "meshy-6-lite", label: "Meshy 6 Lite texture" },
+  { value: "meshy-n1", label: "Meshy N1 texture (from the reference picture alone)" },
+];
+const RESOLUTIONS = [{ value: "2k", label: "2K" }, { value: "4k", label: "4K" }, { value: "8k", label: "8K" }];
+
+function RemeshEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...REMESH_DEFAULTS, ...node.params };
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note("Wire a model this Meshy plugin made. Its texture is kept. Costs 5 credits."),
+    h(ParamRow, { label: "Topology", paramKey: "topology" },
+      h(CustomSelect, { value: p.topology, options: TOPOLOGY, onChange: (v) => setParam("topology", v) })),
+    h(ParamRow, { label: "Face count", paramKey: "target_polycount" }, h(NumericParamInput, {
+      value: p.target_polycount, min: 100, max: 300000, step: 1000, integer: true, ariaLabel: "Face count",
+      onCommit: (v) => setParam("target_polycount", v),
+    })));
+}
+
+function RetextureEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...RETEXTURE_DEFAULTS, ...node.params };
+  const n1 = p.ai_model === "meshy-n1";
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note("Wire a mesh into Mesh. Then write a texture prompt, wire a picture into Reference picture, or both: " +
+      "the picture sets the look. Meshy N1 textures from the picture alone."),
+    !n1 && h(ParamRow, { label: "Texture prompt", paramKey: "texture_prompt" }, h("textarea", {
+      value: p.texture_prompt, rows: 2, maxLength: 800, placeholder: "How the texture should look",
+      style: { ...inputStyle, width: "100%", resize: "vertical" }, onChange: (e) => setParam("texture_prompt", e.target.value),
+    })),
+    h(ParamRow, { label: "Texture model", paramKey: "ai_model" },
+      h(CustomSelect, { value: p.ai_model, options: TEXTURE_MODELS, onChange: (v) => setParam("ai_model", v) })),
+    !n1 && h(ParamRow, { label: "PBR maps", paramKey: "enable_pbr" }, h(CheckboxParamInput, {
+      checked: !!p.enable_pbr, ariaLabel: "PBR maps", onChange: (v) => setParam("enable_pbr", v),
+    })),
+    !n1 && h(ParamRow, { label: "Resolution", paramKey: "texture_resolution" },
+      h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })));
+}
+
+const POST = [
+  {
+    kind: "meshyCanvas.remesh", label: "Meshy Remesh", schema: "meshy-canvas-remesh", editor: RemeshEditor,
+    defaults: REMESH_DEFAULTS, pins: [pin("mesh", "mesh", "input"), pin("output", "mesh", "output")],
+    description: "Rebuild a Meshy model this plugin made at a face count (100 to 300,000) and topology (triangles or " +
+      "quads), keeping its texture. Running it again on the same model and settings is free for 30 days.",
+  },
+  {
+    kind: "meshyCanvas.retexture", label: "Meshy Retexture", schema: "meshy-canvas-retexture", editor: RetextureEditor,
+    defaults: RETEXTURE_DEFAULTS,
+    pins: [pin("mesh", "mesh", "input"), pin("image", "image", "input", { label: "Reference picture" }), pin("output", "mesh", "output")],
+    description: "Give a mesh a new texture from a prompt or a reference picture, with your Meshy account.",
+  },
+];
+
+for (const card of POST) {
+  registerNodeKind({
+    kind: card.kind,
+    editor: card.editor,
+    meta: { label: card.label, color: COLOR, category: "Geometry", description: card.description },
+    factory: (position = { x: 0, y: 0 }) => baseNode(card.kind, card.label, position,
+      card.pins.map((p) => ({ ...p })), { ...card.defaults }),
+    traits: { isGeneration: true },
+    adapter: {
+      handles: [card.kind],
+      async run(run) {
+        if (run.live) throw new Error(`Run ${card.label} once, outside the live loop.`);
+        const made = [];
+        const mesh = workerInput(run.inputs?.mesh, made);
+        if (!mesh) throw new Error(`Wire a mesh into ${card.label}.`);
+        const image = workerInput(run.inputs?.image, made);
+        return runMeshJob(card.schema,
+          { inputs: image ? { mesh, image } : { mesh }, params: { ...card.defaults, ...run.node.params } }, run, made);
+      },
+    },
+  });
+}
+
+// --- Sign In and Account Status ------------------------------------------------------------------------------------
+const CARDS = {
+  login: {
+    label: "Meshy Sign In",
+    description: "Sign in to your Meshy account in the browser, so Meshy cards can generate with your credits.",
+  },
+  status: {
+    label: "Meshy Account Status",
+    description: "Shows whether this computer is signed in to Meshy, and your Meshy credit balance.",
+  },
+};
+
+for (const [op, card] of Object.entries(CARDS)) {
+  const kind = `meshyCanvas.${op}`;
+  registerNodeKind({
+    kind,
+    // A card runs on a canvas only when its kind has an editor too. These cards have no settings, so it explains them.
+    editor: () => note(card.description),
+    meta: { label: card.label, color: COLOR, category: "Custom", description: card.description },
+    factory: (position = { x: 0, y: 0 }) => baseNode(kind, card.label, position, [pin("text", "text", "output")], {}),
+    traits: { isGeneration: true, canvasPlacement: true },
+    adapter: {
+      handles: [kind],
+      async run({ node, signal, onProgress, canvasId, requireReviewedModels, live }) {
+        if (live) throw new Error(`Run ${card.label} once, outside the live loop.`);
+        const result = await runWorkerJob(`meshy-canvas-${op}`, { inputs: {}, params: {} },
+          { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
+        return { outputValues: { text: result.text } };
+      },
+    },
+  });
+}

@@ -1,0 +1,26 @@
+# Changelog
+
+## [0.1.0] - Unreleased
+
+### Added
+
+- First version of Meshy for Unreal Canvas, a plugin for Unreal Canvas 0.21 (plugin API 1) in Unreal
+  Engine 5.9. It signs in with your Meshy account through OAuth 2.1 (no API key to paste) and calls
+  Meshy's hosted MCP server (`https://mcp.meshy.ai/mcp`). Its Python worker uses the standard library
+  only, so Canvas installs no packages for it.
+- **Meshy Image (Meshy account)** in the Image toolshelf: text to image, or image to image when a
+  picture is connected as its reference.
+- **Meshy Image to 3D (Meshy account)** for Mesh cards, with the Meshy model, texture model, PBR maps,
+  texture prompt, topology, face count and pose.
+- **Meshy Text to 3D** card: a preview, then a texture when Texture is on.
+- **Meshy Multi-View to 3D**, **Meshy Remesh** and **Meshy Retexture** nodes for Graphs, and
+  **Meshy Auto-Rig (Meshy account)** for Auto-Rig cards, with the walking and running animations.
+- **Meshy Sign In** and **Meshy Account Status** cards.
+- Quads or a face count turn on Meshy's remesh; options a model cannot take (a quad mesh from a
+  smart-topology model, PBR maps from Meshy N1, a texture resolution a texture model does not make,
+  a prompt over 800 characters) are refused before anything is uploaded or charged.
+- Running a remesh or a rig again on the same model and settings answers from the first task for
+  30 days, without a second charge. A network outage after a task starts is waited out instead of
+  losing the result.
+- `publishing/check_mcp_contract.py`: checks every call the worker makes against the hosted MCP's
+  tools, live or against the saved copy in `tests/fixtures/`.

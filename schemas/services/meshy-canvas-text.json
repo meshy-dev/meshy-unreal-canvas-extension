@@ -1,0 +1,128 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-text",
+  "label": "Meshy Text to 3D",
+  "category": "worker",
+  "capabilities": [
+    "meshy-text-to-3d"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "select",
+      "key": "ai_model",
+      "label": "Model",
+      "default": "latest",
+      "options": [
+        {
+          "value": "latest",
+          "label": "Meshy latest"
+        },
+        {
+          "value": "meshy-7.1",
+          "label": "Meshy 7.1"
+        },
+        {
+          "value": "meshy-6",
+          "label": "Meshy 6"
+        },
+        {
+          "value": "meshy-6-lite",
+          "label": "Meshy 6 Lite (draft)"
+        },
+        {
+          "value": "meshy-t2.5",
+          "label": "Meshy T2.5 (low poly)"
+        },
+        {
+          "value": "meshy-t2",
+          "label": "Meshy T2 (low poly, fast)"
+        }
+      ]
+    },
+    {
+      "type": "toggle",
+      "key": "should_texture",
+      "label": "Texture",
+      "default": true
+    },
+    {
+      "type": "toggle",
+      "key": "enable_pbr",
+      "label": "PBR maps",
+      "default": false
+    },
+    {
+      "type": "text",
+      "key": "texture_prompt",
+      "label": "Texture prompt",
+      "default": "",
+      "placeholder": "Optional: how the texture should look"
+    },
+    {
+      "type": "select",
+      "key": "topology",
+      "label": "Topology",
+      "default": "triangle",
+      "options": [
+        {
+          "value": "triangle",
+          "label": "Triangles"
+        },
+        {
+          "value": "quad",
+          "label": "Quads (remeshes)"
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "target_polycount",
+      "label": "Face count (0 = model default; otherwise remeshes)",
+      "min": 0,
+      "max": 300000,
+      "step": 1000,
+      "default": 0,
+      "integer": true
+    },
+    {
+      "type": "select",
+      "key": "pose_mode",
+      "label": "Pose",
+      "default": "none",
+      "options": [
+        {
+          "value": "none",
+          "label": "As in the input"
+        },
+        {
+          "value": "t-pose",
+          "label": "T-pose (to rig)"
+        },
+        {
+          "value": "a-pose",
+          "label": "A-pose"
+        }
+      ]
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-text",
+    "inputs": {
+      "prompt": "{{params.prompt}}",
+      "ai_model": "{{params.ai_model}}",
+      "should_texture": "{{params.should_texture}}",
+      "enable_pbr": "{{params.enable_pbr}}",
+      "texture_prompt": "{{params.texture_prompt}}",
+      "topology": "{{params.topology}}",
+      "target_polycount": "{{params.target_polycount}}",
+      "pose_mode": "{{params.pose_mode}}"
+    },
+    "outputs": {
+      "mesh": "glb_path"
+    }
+  }
+}

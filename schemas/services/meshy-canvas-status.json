@@ -1,0 +1,21 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-status",
+  "label": "Meshy Account Status",
+  "category": "worker",
+  "capabilities": [
+    "meshy-status"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-status",
+    "inputs": {},
+    "outputs": {
+      "text": "text"
+    }
+  }
+}

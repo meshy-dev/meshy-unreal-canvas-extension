@@ -1,0 +1,52 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-remesh",
+  "label": "Meshy Remesh",
+  "category": "worker",
+  "capabilities": [
+    "meshy-remesh"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "select",
+      "key": "topology",
+      "label": "Topology",
+      "default": "triangle",
+      "options": [
+        {
+          "value": "triangle",
+          "label": "Triangles"
+        },
+        {
+          "value": "quad",
+          "label": "Quads"
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "target_polycount",
+      "label": "Face count",
+      "min": 100,
+      "max": 300000,
+      "step": 1000,
+      "default": 30000,
+      "integer": true
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-remesh",
+    "inputs": {
+      "mesh": "{{inputs.mesh}}",
+      "topology": "{{params.topology}}",
+      "target_polycount": "{{params.target_polycount}}"
+    },
+    "outputs": {
+      "mesh": "glb_path"
+    }
+  }
+}

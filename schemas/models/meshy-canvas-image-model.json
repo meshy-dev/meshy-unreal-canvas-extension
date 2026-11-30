@@ -1,0 +1,9 @@
+{
+  "kind": "model",
+  "id": "meshy-canvas-image-model",
+  "displayName": "Meshy Image to 3D (Meshy account)",
+  "category": "mesh-generator",
+  "capabilities": [
+    "img2mesh"
+  ]
+}

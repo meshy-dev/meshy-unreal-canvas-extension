@@ -1,0 +1,7 @@
+{
+  "kind": "provider",
+  "id": "meshy-canvas",
+  "displayName": "Meshy",
+  "group": "Meshy",
+  "defaultAuth": "none"
+}

@@ -1,0 +1,1302 @@
+[
+ {
+  "name": "create_upload",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "purpose": {
+     "type": "string",
+     "description": "image: a picture for image_to_3d's or image_to_image's image_upload_id, texture_model's texture_image_upload_id, or one of multi_image_to_3d's image_upload_ids; model: a 3D model file for texture_model's model_upload_id",
+     "enum": [
+      "image",
+      "model"
+     ]
+    },
+    "format": {
+     "type": "string",
+     "description": "the file's extension in lower case: png, jpg, jpeg or webp for an image; glb, gltf, obj, fbx or stl for a model (a gltf must embed its buffers)",
+     "enum": [
+      "jpeg",
+      "jpg",
+      "png",
+      "webp",
+      "fbx",
+      "glb",
+      "gltf",
+      "obj",
+      "stl"
+     ]
+    },
+    "size_bytes": {
+     "type": "integer",
+     "description": "the file's exact size in bytes: at most 20000000 for an image and 104857600 for a model",
+     "minimum": 1
+    }
+   },
+   "required": [
+    "purpose",
+    "format",
+    "size_bytes"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "upload_id": {
+     "type": "string",
+     "description": "what a create takes once the file is uploaded; only this user can use it"
+    },
+    "purpose": {
+     "type": "string",
+     "description": "image or model"
+    },
+    "upload_url": {
+     "type": "string",
+     "description": "where to PUT the file's exact bytes; it expires"
+    },
+    "upload_method": {
+     "type": "string",
+     "description": "always PUT"
+    },
+    "upload_headers": {
+     "type": "object",
+     "description": "send exactly these headers with the PUT: the URL's signature covers them",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "upload_expires_at": {
+     "type": "integer",
+     "description": "unix milliseconds: upload_url takes no upload after it"
+    },
+    "expires_at": {
+     "type": "integer",
+     "description": "unix milliseconds: no create takes upload_id after it"
+    }
+   },
+   "required": [
+    "upload_id",
+    "purpose",
+    "upload_url",
+    "upload_method",
+    "upload_headers",
+    "upload_expires_at",
+    "expires_at"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "download_model",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "format": {
+     "type": "string",
+     "description": "one of the task's formats",
+     "enum": [
+      "glb",
+      "fbx",
+      "obj",
+      "usdz",
+      "stl"
+     ]
+    },
+    "animation": {
+     "type": "string",
+     "description": "a rigged character's (task_type rigging) walking or running animation, in glb or fbx, in place of the character",
+     "enum": [
+      "walking",
+      "running"
+     ]
+    }
+   },
+   "required": [
+    "task_id",
+    "format"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "the file's download link; it expires within two days"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_balance",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "balance": {
+     "type": "integer",
+     "description": "Meshy credits available"
+    },
+    "prices": {
+     "type": "object",
+     "properties": {
+      "text_to_3d_preview": {
+       "type": "integer",
+       "description": "an untextured text-to-3D model"
+      },
+      "text_to_3d_refine": {
+       "type": "integer",
+       "description": "texturing a preview"
+      },
+      "image_to_3d": {
+       "type": "integer",
+       "description": "a textured image-to-3D model, the default"
+      },
+      "image_to_3d_untextured": {
+       "type": "integer",
+       "description": "an image-to-3D model with should_texture false"
+      },
+      "text_to_image": {
+       "type": "integer",
+       "description": "one picture"
+      },
+      "image_to_image": {
+       "type": "integer",
+       "description": "one picture made from another"
+      },
+      "texture": {
+       "type": "object",
+       "description": "texture_model's credits by ai_model, then texture_resolution",
+       "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "integer"
+        }
+       }
+      },
+      "geometry": {
+       "type": "object",
+       "description": "an untextured model's credits by the ai_model of text_to_3d_preview and image_to_3d; texturing it adds text_to_3d_refine's",
+       "additionalProperties": {
+        "type": "integer"
+       }
+      },
+      "geometry_resolution": {
+       "type": "object",
+       "description": "the credits an Ultra geometry_resolution adds to a meshy-7.1 or meshy-7 model, by its value",
+       "additionalProperties": {
+        "type": "integer"
+       }
+      }
+     },
+     "description": "credits each generation costs when called with its default parameters (no ai_model, the default texture resolution); geometry prices a model by its ai_model, texture by its texture model and resolution",
+     "required": [
+      "text_to_3d_preview",
+      "text_to_3d_refine",
+      "image_to_3d",
+      "image_to_3d_untextured",
+      "text_to_image",
+      "image_to_image",
+      "texture",
+      "geometry",
+      "geometry_resolution"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "balance",
+    "prices"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_task",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string",
+     "description": "optional and not needed"
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string",
+     "description": "text-to-3d-preview, text-to-3d-refine, image-to-3d, retexture, model (a model made elsewhere), text-to-image or image (an uploaded picture); treat any other value as model"
+    },
+    "status": {
+     "type": "string",
+     "description": "PENDING, IN_PROGRESS, SUCCEEDED, FAILED or CANCELED; CREATING or RESULT_UNKNOWN while its create has not produced it"
+    },
+    "progress": {
+     "type": "integer",
+     "description": "percent done, 0 to 100"
+    },
+    "created_at": {
+     "type": "integer",
+     "description": "unix milliseconds"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "thumbnail_url": {
+     "type": "string"
+    },
+    "error": {
+     "type": "string",
+     "description": "why the task failed"
+    },
+    "refinable": {
+     "type": "boolean",
+     "description": "a succeeded preview that text_to_3d_refine can texture"
+    },
+    "textured": {
+     "type": "boolean",
+     "description": "a textured model, or one being textured; a preview never is"
+    },
+    "texturable": {
+     "type": "boolean",
+     "description": "a succeeded untextured model that texture_model can texture"
+    },
+    "image_urls": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "a picture's signed links; they expire, and get_task signs new ones"
+    },
+    "formats": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "the formats download_model can make of this succeeded model; absent when the user's plan cannot download this model"
+    },
+    "preview_glb_url": {
+     "type": "string",
+     "description": "the 3D view's signed model link, from Pro up; it expires"
+    },
+    "preview_model_url": {
+     "type": "string",
+     "description": "below Pro, the 3D view's encrypted model file, which only the Meshy 3D view can open; not a download; it expires"
+    },
+    "source_image_url": {
+     "type": "string",
+     "description": "not in list_tasks: the picture an image-to-3d model was made from, a signed link that expires; image_to_3d's image_url and texture_model's texture_image_url take it"
+    },
+    "name": {
+     "type": "string",
+     "description": "not in list_tasks: a model's name, as the website shows it"
+    },
+    "texture_prompt": {
+     "type": "string",
+     "description": "not in list_tasks: the words a model's texture was made from"
+    },
+    "license": {
+     "type": "string",
+     "description": "not in list_tasks: a model's license, cc0, cc-by-4.0 or private"
+    },
+    "size": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "number"
+     },
+     "description": "not in list_tasks: a model's x, y and z extents, in its own units"
+    },
+    "model_type": {
+     "type": "string",
+     "description": "not in list_tasks: standard or smart-topology"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "not in list_tasks: the model that made a model's geometry, as a create tool's ai_model names it; absent for an uploaded model"
+    },
+    "texture_ai_model": {
+     "type": "string",
+     "description": "not in list_tasks: the model that made a model's texture, as texture_model's ai_model names it"
+    },
+    "geometry_resolution": {
+     "type": "string",
+     "description": "not in list_tasks: standard, 2k or 4k, the geometry pass a Meshy 7 High Detail model ran"
+    },
+    "ui_enabled": {
+     "type": "boolean",
+     "description": "whether the Meshy UI may act; when false it shows a static card and the data tools still work"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status",
+    "progress",
+    "refinable",
+    "textured",
+    "texturable",
+    "ui_enabled"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "image_to_3d",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "image_url": {
+     "type": "string",
+     "description": "public http(s) URL of the image; give exactly one of image_url, image_file and image_upload_id"
+    },
+    "image_file": {
+     "type": "object",
+     "properties": {
+      "download_url": {
+       "type": "string"
+      },
+      "file_id": {
+       "type": "string"
+      },
+      "mime_type": {
+       "type": "string"
+      },
+      "file_name": {
+       "type": "string"
+      }
+     },
+     "description": "an image the user attached in the host; give exactly one of image_url, image_file and image_upload_id",
+     "required": [
+      "download_url",
+      "file_id"
+     ]
+    },
+    "should_texture": {
+     "type": [
+      "null",
+      "boolean"
+     ],
+     "description": "default true"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "the geometry model: latest (the default), meshy-7.1, meshy-7, meshy-6 or meshy-6-lite, or the smart topology models meshy-t2.5 and meshy-t2, which make a low-poly triangle mesh at target_polycount faces; see the guide in the tool description",
+     "enum": [
+      "latest",
+      "meshy-7.1",
+      "meshy-7",
+      "meshy-6",
+      "meshy-6-lite",
+      "meshy-t2.5",
+      "meshy-t2"
+     ]
+    },
+    "topology": {
+     "type": "string",
+     "description": "quad or triangle (the default); smart topology makes triangles alone, and meshy-n1 takes no quad remesh"
+    },
+    "texture_prompt": {
+     "type": "string"
+    },
+    "enable_pbr": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "should_remesh": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "geometry_resolution": {
+     "type": "string",
+     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; meshy-7.1 or meshy-7 only, 4k on meshy-7.1 from one image. Not on the free plan"
+    },
+    "image_upload_id": {
+     "type": "string",
+     "description": "an image from the user's computer, uploaded with create_upload (purpose image); give exactly one of image_url, image_file and image_upload_id"
+    },
+    "texture_model": {
+     "type": "string",
+     "description": "the texture model, picked apart from the geometry; default the geometry's own. meshy-n1 makes a 2k base color texture from the image alone: no texture_prompt, enable_pbr or quad remesh. Ignored when should_texture is false",
+     "enum": [
+      "meshy-7",
+      "meshy-n1",
+      "meshy-6-lite"
+     ]
+    },
+    "target_polycount": {
+     "type": [
+      "null",
+      "integer"
+     ],
+     "description": "the face count: meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000"
+    },
+    "pose_mode": {
+     "type": "string",
+     "description": "t-pose or a-pose: make a character in that pose; t-pose for a character rig_model will rig",
+     "enum": [
+      "t-pose",
+      "a-pose"
+     ]
+    }
+   },
+   "required": [
+    "request_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "image_to_image",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "prompt": {
+     "type": "string",
+     "description": "what to make of the picture: the change, or the new picture it is a reference for"
+    },
+    "image_url": {
+     "type": "string",
+     "description": "public http(s) URL of the picture, such as one of a picture's image_urls from get_task; give exactly one of image_url, image_file and image_upload_id"
+    },
+    "image_file": {
+     "type": "object",
+     "properties": {
+      "download_url": {
+       "type": "string"
+      },
+      "file_id": {
+       "type": "string"
+      },
+      "mime_type": {
+       "type": "string"
+      },
+      "file_name": {
+       "type": "string"
+      }
+     },
+     "description": "a picture the user attached in the host; give exactly one of image_url, image_file and image_upload_id",
+     "required": [
+      "download_url",
+      "file_id"
+     ]
+    },
+    "aspect_ratio": {
+     "type": "string",
+     "description": "1:1 (the default), 16:9, 9:16, 4:3, 3:4, 3:2 or 2:3",
+     "enum": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    },
+    "image_upload_id": {
+     "type": "string",
+     "description": "a picture from the user's computer, uploaded with create_upload (purpose image); give exactly one of image_url, image_file and image_upload_id"
+    }
+   },
+   "required": [
+    "request_id",
+    "prompt"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_tasks",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "description": "models (the default) or images (pictures, generated or uploaded)",
+     "enum": [
+      "models",
+      "images"
+     ]
+    },
+    "filter": {
+     "type": "string",
+     "description": "models only: all (the default), untextured or textured",
+     "enum": [
+      "all",
+      "untextured",
+      "textured"
+     ]
+    },
+    "page": {
+     "type": "integer",
+     "description": "the page, from 1 (the default)"
+    },
+    "page_size": {
+     "type": "integer",
+     "description": "tasks per page, default 10, at most 100"
+    }
+   },
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "tasks": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "task_id": {
+        "type": "string"
+       },
+       "task_type": {
+        "type": "string",
+        "description": "text-to-3d-preview, text-to-3d-refine, image-to-3d, retexture, model (a model made elsewhere), text-to-image or image (an uploaded picture); treat any other value as model"
+       },
+       "status": {
+        "type": "string",
+        "description": "PENDING, IN_PROGRESS, SUCCEEDED, FAILED or CANCELED; CREATING or RESULT_UNKNOWN while its create has not produced it"
+       },
+       "progress": {
+        "type": "integer",
+        "description": "percent done, 0 to 100"
+       },
+       "created_at": {
+        "type": "integer",
+        "description": "unix milliseconds"
+       },
+       "prompt": {
+        "type": "string"
+       },
+       "thumbnail_url": {
+        "type": "string"
+       },
+       "error": {
+        "type": "string",
+        "description": "why the task failed"
+       },
+       "refinable": {
+        "type": "boolean",
+        "description": "a succeeded preview that text_to_3d_refine can texture"
+       },
+       "textured": {
+        "type": "boolean",
+        "description": "a textured model, or one being textured; a preview never is"
+       },
+       "texturable": {
+        "type": "boolean",
+        "description": "a succeeded untextured model that texture_model can texture"
+       },
+       "image_urls": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "string"
+        },
+        "description": "a picture's signed links; they expire, and get_task signs new ones"
+       },
+       "formats": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "string"
+        },
+        "description": "the formats download_model can make of this succeeded model; absent when the user's plan cannot download this model"
+       },
+       "preview_glb_url": {
+        "type": "string",
+        "description": "the 3D view's signed model link, from Pro up; it expires"
+       },
+       "preview_model_url": {
+        "type": "string",
+        "description": "below Pro, the 3D view's encrypted model file, which only the Meshy 3D view can open; not a download; it expires"
+       },
+       "source_image_url": {
+        "type": "string",
+        "description": "not in list_tasks: the picture an image-to-3d model was made from, a signed link that expires; image_to_3d's image_url and texture_model's texture_image_url take it"
+       },
+       "name": {
+        "type": "string",
+        "description": "not in list_tasks: a model's name, as the website shows it"
+       },
+       "texture_prompt": {
+        "type": "string",
+        "description": "not in list_tasks: the words a model's texture was made from"
+       },
+       "license": {
+        "type": "string",
+        "description": "not in list_tasks: a model's license, cc0, cc-by-4.0 or private"
+       },
+       "size": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "number"
+        },
+        "description": "not in list_tasks: a model's x, y and z extents, in its own units"
+       },
+       "model_type": {
+        "type": "string",
+        "description": "not in list_tasks: standard or smart-topology"
+       },
+       "ai_model": {
+        "type": "string",
+        "description": "not in list_tasks: the model that made a model's geometry, as a create tool's ai_model names it; absent for an uploaded model"
+       },
+       "texture_ai_model": {
+        "type": "string",
+        "description": "not in list_tasks: the model that made a model's texture, as texture_model's ai_model names it"
+       },
+       "geometry_resolution": {
+        "type": "string",
+        "description": "not in list_tasks: standard, 2k or 4k, the geometry pass a Meshy 7 High Detail model ran"
+       }
+      },
+      "required": [
+       "task_id",
+       "task_type",
+       "status",
+       "progress",
+       "refinable",
+       "textured",
+       "texturable"
+      ],
+      "additionalProperties": false
+     },
+     "description": "one page of the tasks, newest first"
+    },
+    "total": {
+     "type": "integer",
+     "description": "how many tasks the kind and filter have"
+    },
+    "page": {
+     "type": "integer",
+     "description": "the page, from 1"
+    },
+    "page_size": {
+     "type": "integer"
+    },
+    "ui_enabled": {
+     "type": "boolean",
+     "description": "whether the Meshy UI may act; when false it shows a static card and the data tools still work"
+    }
+   },
+   "required": [
+    "tasks",
+    "total",
+    "page",
+    "page_size",
+    "ui_enabled"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "multi_image_to_3d",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "image_urls": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "public http(s) URLs of 2 to 4 pictures of the same object from different sides, the front first; give these or image_upload_ids",
+     "minItems": 2,
+     "maxItems": 4
+    },
+    "should_texture": {
+     "type": [
+      "null",
+      "boolean"
+     ],
+     "description": "default true"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "the geometry model: latest (the default, Meshy 7), meshy-7, meshy-6 or meshy-6-lite",
+     "enum": [
+      "latest",
+      "meshy-7",
+      "meshy-6",
+      "meshy-6-lite"
+     ]
+    },
+    "topology": {
+     "type": "string",
+     "description": "quad or triangle (the default)",
+     "enum": [
+      "quad",
+      "triangle"
+     ]
+    },
+    "target_polycount": {
+     "type": [
+      "null",
+      "integer"
+     ],
+     "description": "the remesh's face count, 100 to 300000",
+     "minimum": 100,
+     "maximum": 300000
+    },
+    "should_remesh": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "texture_prompt": {
+     "type": "string",
+     "description": "what the texture should look like, up to 800 characters"
+    },
+    "enable_pbr": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "image_upload_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "2 to 4 pictures of the same object from the user's computer, uploaded with create_upload (purpose image), the front first; give these or image_urls",
+     "minItems": 2,
+     "maxItems": 4
+    },
+    "pose_mode": {
+     "type": "string",
+     "description": "t-pose or a-pose: make a character in that pose; t-pose for a character rig_model will rig",
+     "enum": [
+      "t-pose",
+      "a-pose"
+     ]
+    }
+   },
+   "required": [
+    "request_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "remesh_model",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "task_id": {
+     "type": "string",
+     "description": "the model to remesh: a succeeded model a create tool here or Meshy's API made"
+    },
+    "topology": {
+     "type": "string",
+     "description": "triangle (the default) or quad (mostly four-sided faces)",
+     "enum": [
+      "triangle",
+      "quad"
+     ]
+    },
+    "target_polycount": {
+     "type": [
+      "null",
+      "integer"
+     ],
+     "description": "the face count to aim at, 100 to 300000; default 30000",
+     "minimum": 100,
+     "maximum": 300000
+    }
+   },
+   "required": [
+    "request_id",
+    "task_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "rig_model",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "task_id": {
+     "type": "string",
+     "description": "the character to rig: a succeeded, textured humanoid model a create tool here or Meshy's API made"
+    },
+    "height_meters": {
+     "type": [
+      "null",
+      "number"
+     ],
+     "description": "the character's height in meters; default 1.7",
+     "exclusiveMinimum": 0
+    }
+   },
+   "required": [
+    "request_id",
+    "task_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "text_to_3d_preview",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "prompt": {
+     "type": "string",
+     "description": "what to model, up to 800 characters"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "the geometry model: latest (the default), meshy-7.1, meshy-7, meshy-6 or meshy-6-lite, or the smart topology models meshy-t2.5 and meshy-t2, which make a low-poly triangle mesh at target_polycount faces; see the guide in the tool description",
+     "enum": [
+      "latest",
+      "meshy-7.1",
+      "meshy-7",
+      "meshy-6",
+      "meshy-6-lite",
+      "meshy-t2.5",
+      "meshy-t2"
+     ]
+    },
+    "topology": {
+     "type": "string",
+     "description": "quad or triangle (the default); smart topology makes triangles alone"
+    },
+    "target_polycount": {
+     "type": [
+      "null",
+      "integer"
+     ],
+     "description": "the face count: meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000"
+    },
+    "should_remesh": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "geometry_resolution": {
+     "type": "string",
+     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; meshy-7.1 or meshy-7 only, 4k on meshy-7.1 from one image. Not on the free plan"
+    },
+    "pose_mode": {
+     "type": "string",
+     "description": "t-pose or a-pose: make a character in that pose; t-pose for a character rig_model will rig",
+     "enum": [
+      "t-pose",
+      "a-pose"
+     ]
+    }
+   },
+   "required": [
+    "request_id",
+    "prompt"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "text_to_3d_refine",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "preview_task_id": {
+     "type": "string",
+     "description": "a succeeded text_to_3d_preview task"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "the texture model, meshy-7, meshy-6, meshy-6-lite, latest (Meshy 7 today) or meshy-n1; default the preview's. meshy-n1 makes a 2k base color texture from a reference image alone: give texture_image_url (a meshy-7.1 or meshy-7 preview has one of its own), and no texture_prompt, enable_pbr, 4k or 8k; it takes no preview remeshed to quads"
+    },
+    "enable_pbr": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "texture_prompt": {
+     "type": "string"
+    },
+    "texture_image_url": {
+     "type": "string"
+    },
+    "texture_resolution": {
+     "type": "string",
+     "description": "2k, 4k or 8k"
+    }
+   },
+   "required": [
+    "request_id",
+    "preview_task_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "text_to_image",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "prompt": {
+     "type": "string",
+     "description": "what to picture"
+    },
+    "aspect_ratio": {
+     "type": "string",
+     "description": "1:1 (the default), 16:9, 9:16, 4:3, 3:4, 3:2 or 2:3",
+     "enum": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    }
+   },
+   "required": [
+    "request_id",
+    "prompt"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "texture_model",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "task_id": {
+     "type": "string",
+     "description": "a model whose texturable is true; give this or model_upload_id"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "meshy-7 (the default), meshy-6, meshy-6-lite, latest (Meshy 7 today) or meshy-n1 (a 2k base color texture from reference images alone)"
+    },
+    "texture_prompt": {
+     "type": "string",
+     "description": "what the texture should look like, up to 800 characters; give this, texture_image_url or texture_image_upload_id; meshy-n1 takes none"
+    },
+    "texture_image_url": {
+     "type": "string",
+     "description": "public http(s) URL of a reference image for the texture; give this, texture_prompt or texture_image_upload_id, or on meshy-n1 this, texture_image_upload_id or texture_image_urls"
+    },
+    "enable_pbr": {
+     "type": [
+      "null",
+      "boolean"
+     ],
+     "description": "default true; meshy-n1 makes a base color texture alone and takes only false"
+    },
+    "texture_resolution": {
+     "type": "string",
+     "description": "2k (the default), 4k or 8k, as the user's plan and the ai_model allow; meshy-n1 takes 2k alone"
+    },
+    "texture_image_urls": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "meshy-n1 only: public http(s) URLs of one to four pictures of the same object from different sides, the front first; in place of texture_image_url",
+     "minItems": 1,
+     "maxItems": 4
+    },
+    "model_upload_id": {
+     "type": "string",
+     "description": "a 3D model file from the user's computer, uploaded with create_upload (purpose model); give this or task_id"
+    },
+    "texture_image_upload_id": {
+     "type": "string",
+     "description": "a reference image for the texture from the user's computer, uploaded with create_upload (purpose image); in place of texture_image_url"
+    }
+   },
+   "required": [
+    "request_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

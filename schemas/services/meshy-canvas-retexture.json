@@ -1,0 +1,85 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-retexture",
+  "label": "Meshy Retexture",
+  "category": "worker",
+  "capabilities": [
+    "meshy-retexture"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "text",
+      "key": "texture_prompt",
+      "label": "Texture prompt",
+      "default": ""
+    },
+    {
+      "type": "select",
+      "key": "ai_model",
+      "label": "Texture model",
+      "default": "meshy-7",
+      "options": [
+        {
+          "value": "meshy-7",
+          "label": "Meshy 7 texture (PBR, up to 8K)"
+        },
+        {
+          "value": "meshy-6",
+          "label": "Meshy 6 texture"
+        },
+        {
+          "value": "meshy-6-lite",
+          "label": "Meshy 6 Lite texture"
+        },
+        {
+          "value": "meshy-n1",
+          "label": "Meshy N1 texture (from the reference picture alone)"
+        }
+      ]
+    },
+    {
+      "type": "toggle",
+      "key": "enable_pbr",
+      "label": "PBR maps",
+      "default": true
+    },
+    {
+      "type": "select",
+      "key": "texture_resolution",
+      "label": "Resolution",
+      "default": "2k",
+      "options": [
+        {
+          "value": "2k",
+          "label": "2K"
+        },
+        {
+          "value": "4k",
+          "label": "4K"
+        },
+        {
+          "value": "8k",
+          "label": "8K"
+        }
+      ]
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-retexture",
+    "inputs": {
+      "mesh": "{{inputs.mesh}}",
+      "image": "{{inputs.image}}",
+      "texture_prompt": "{{params.texture_prompt}}",
+      "ai_model": "{{params.ai_model}}",
+      "enable_pbr": "{{params.enable_pbr}}",
+      "texture_resolution": "{{params.texture_resolution}}"
+    },
+    "outputs": {
+      "mesh": "glb_path"
+    }
+  }
+}

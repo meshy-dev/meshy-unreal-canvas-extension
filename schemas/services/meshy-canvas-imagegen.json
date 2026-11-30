@@ -1,0 +1,55 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-imagegen",
+  "label": "Meshy Image (Meshy account)",
+  "category": "image-generator",
+  "capabilities": [
+    "txt2img",
+    "img2img"
+  ],
+  "auth": "none",
+  "version": 1,
+  "modelId": "meshy-canvas-imagegen-model",
+  "provider": "meshy-canvas",
+  "paramShape": {
+    "promptRequired": true,
+    "maxPromptLength": 800
+  },
+  "imageSlots": [
+    {
+      "key": "image",
+      "label": "Picture to change",
+      "required": false
+    }
+  ],
+  "maxImageSlots": 1,
+  "params": [
+    {
+      "type": "aspectRatio",
+      "key": "aspectRatio",
+      "options": [
+        "1:1",
+        "16:9",
+        "9:16",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3"
+      ],
+      "default": "1:1"
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-imagegen",
+    "inputs": {
+      "prompt": "{{params.prompt}}",
+      "aspect_ratio": "{{params.aspectRatio}}",
+      "image": "{{inputs.image}}"
+    },
+    "outputs": {
+      "image": "image_paths"
+    }
+  }
+}

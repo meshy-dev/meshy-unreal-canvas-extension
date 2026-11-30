@@ -1,0 +1,33 @@
+{
+  "id": "meshy-unreal-canvas-extension",
+  "name": "Meshy for Unreal Canvas",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "namespaces": [
+    "meshyCanvas"
+  ],
+  "contributes": {
+    "workers": [
+      "meshy-canvas-worker"
+    ],
+    "schemas": [
+      "meshy-canvas-imagegen",
+      "meshy-canvas-image",
+      "meshy-canvas-multiview",
+      "meshy-canvas-text",
+      "meshy-canvas-rig",
+      "meshy-canvas-remesh",
+      "meshy-canvas-retexture",
+      "meshy-canvas-login",
+      "meshy-canvas-status"
+    ],
+    "nodeKinds": [
+      "meshyCanvas.text",
+      "meshyCanvas.multiview",
+      "meshyCanvas.remesh",
+      "meshyCanvas.retexture",
+      "meshyCanvas.login",
+      "meshyCanvas.status"
+    ]
+  }
+}

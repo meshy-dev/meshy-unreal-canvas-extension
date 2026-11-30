@@ -1,0 +1,20 @@
+{
+  "id": "meshy-canvas-worker",
+  "displayName": "Meshy Canvas MCP",
+  "tag": "MESHYCANVAS",
+  "script": "meshy_worker.py",
+  "scriptSubdir": "scripts",
+  "jobs": {
+    "meshy-canvas-image": "image",
+    "meshy-canvas-multiview": "multiview",
+    "meshy-canvas-text": "text",
+    "meshy-canvas-rig": "rig",
+    "meshy-canvas-login": "login",
+    "meshy-canvas-status": "status",
+    "meshy-canvas-imagegen": "imagegen",
+    "meshy-canvas-remesh": "remesh",
+    "meshy-canvas-retexture": "retexture"
+  },
+  "readyTimeoutSecs": 60,
+  "stallTimeoutSecs": 900
+}

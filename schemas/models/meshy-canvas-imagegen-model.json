@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "id": "meshy-canvas-imagegen-model",
+  "displayName": "Meshy Image (Meshy account)",
+  "category": "image-generator",
+  "capabilities": [
+    "txt2img",
+    "img2img"
+  ]
+}
