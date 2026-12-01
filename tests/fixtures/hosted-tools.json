@@ -1,5 +1,65 @@
 [
  {
+  "name": "animate_model",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "task_id": {
+     "type": "string",
+     "description": "the rigged character: a succeeded rig_model task (task_type rigging)"
+    },
+    "action_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "1 to 10 action_id values from list_animations, played one after another in one clip in this order; give these or motion_task_id",
+     "minItems": 1,
+     "maxItems": 10,
+     "uniqueItems": true
+    },
+    "motion_task_id": {
+     "type": "string",
+     "description": "the task_id of a succeeded text_to_motion task (task_type motion); give this or action_ids"
+    }
+   },
+   "required": [
+    "request_id",
+    "task_id"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "create_upload",
   "inputSchema": {
    "type": "object",
@@ -587,6 +647,89 @@
     "task_id",
     "task_type",
     "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_animations",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "search": {
+     "type": "string",
+     "description": "a word or part of an action's name, such as dance or jump"
+    },
+    "category": {
+     "type": "string",
+     "description": "an action's category, exactly as this tool gives it"
+    },
+    "sub_category": {
+     "type": "string",
+     "description": "an action's sub_category, exactly as this tool gives it"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "how many actions to give, 1 to 200; default 50",
+     "minimum": 1,
+     "maximum": 200
+    }
+   },
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "animations": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "action_id": {
+        "type": "integer",
+        "description": "what animate_model's action_ids take"
+       },
+       "name": {
+        "type": "string"
+       },
+       "category": {
+        "type": "string"
+       },
+       "sub_category": {
+        "type": "string"
+       },
+       "preview_url": {
+        "type": "string",
+        "description": "a public link to a preview of the action"
+       },
+       "rig_type": {
+        "type": "string",
+        "description": "biped or quadruped: the rig the action plays on"
+       }
+      },
+      "required": [
+       "action_id",
+       "name",
+       "category",
+       "sub_category",
+       "preview_url",
+       "rig_type"
+      ],
+      "additionalProperties": false
+     },
+     "description": "the actions that match, in action_id order, at most limit of them"
+    },
+    "total": {
+     "type": "integer",
+     "description": "how many actions match"
+    }
+   },
+   "required": [
+    "animations",
+    "total"
    ],
    "additionalProperties": false
   }
@@ -1190,6 +1333,65 @@
    "required": [
     "request_id",
     "prompt"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "task_id": {
+     "type": "string"
+    },
+    "task_type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "CREATED; CREATING while the create runs; RESULT_UNKNOWN when it may still complete"
+    }
+   },
+   "required": [
+    "task_id",
+    "task_type",
+    "status"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "text_to_motion",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "description": "see the tool description"
+    },
+    "prompt": {
+     "type": "string",
+     "description": "the movement in words, such as a person jumps twice and waves, up to 400 characters",
+     "maxLength": 400
+    },
+    "duration": {
+     "type": "number",
+     "description": "its length in seconds, 2 to 10 in 0.5 second steps",
+     "multipleOf": 0.5,
+     "minimum": 2,
+     "maximum": 10
+    },
+    "mode": {
+     "type": "string",
+     "description": "prime (the default) or swift, which costs less",
+     "enum": [
+      "prime",
+      "swift"
+     ]
+    }
+   },
+   "required": [
+    "request_id",
+    "prompt",
+    "duration"
    ],
    "additionalProperties": false
   },

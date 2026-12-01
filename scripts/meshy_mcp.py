@@ -35,6 +35,7 @@ class Client:
         self.protocol = PROTOCOL_VERSION
         self._token = None
         self._initialized = False
+        self.note = ""  # the server's note to the last tool answer, such as the downloads a plan has left
 
     # --- transport ---
 
@@ -115,6 +116,7 @@ class Client:
             self.initialize()
         result = self._rpc("tools/call", {"name": name, "arguments": arguments})
         texts = [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
+        self.note = _note(texts)
         if result.get("isError"):
             raise ToolError(f"{name}: " + (" ".join(texts).strip() or "refused by Meshy"))
         if isinstance(result.get("structuredContent"), dict):
@@ -127,6 +129,18 @@ class Client:
             if isinstance(value, dict):
                 return value
         return {"text": "\n".join(texts)}
+
+
+def _note(texts: list[str]) -> str:
+    """The note in a tool answer's text, which is the note followed by the answer as one line of JSON."""
+    lines = [line.strip() for line in "\n".join(texts).strip().splitlines() if line.strip()]
+    if lines:
+        try:
+            json.loads(lines[-1])
+            lines.pop()
+        except ValueError:
+            pass
+    return "\n".join(lines)
 
 
 def _reply(content_type: str, payload: bytes, request_id) -> dict | None:

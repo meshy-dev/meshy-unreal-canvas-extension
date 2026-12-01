@@ -45,6 +45,13 @@ class ContractTests(unittest.TestCase):
         self.assertIn("download_model: the answer no longer has ['url']", text)
         self.assertIn("rig_model: no longer offered", text)
 
+    def test_a_new_tool_is_a_notice(self):
+        tools = load_tools() + [{"name": "brand_new_tool", "inputSchema": {"type": "object", "properties": {}}}]
+        errors, notices, _ = check(tools)
+        self.assertEqual(errors, [])
+        self.assertIn("brand_new_tool: a tool the server offers that the plugin never calls", notices)
+        self.assertNotIn("get_balance: a tool the server offers that the plugin never calls", notices)
+
     def test_validate_subset(self):
         schema = {"type": "object", "required": ["a"], "additionalProperties": False,
                   "properties": {"a": {"type": ["null", "integer"], "minimum": 100},

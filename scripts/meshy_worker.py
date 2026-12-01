@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 
 import meshy_auth
 import meshy_store
-from meshy_mcp import Client, NetworkError
+from meshy_mcp import Client, NetworkError, ToolError
 
 POLL_SECONDS = 3
 TASK_TIMEOUT = 30 * 60
@@ -137,6 +137,24 @@ def task_for(mesh: Path) -> str | None:
     return record.read_text(encoding="utf-8").strip() if record.is_file() else None
 
 
+def _retakes_record(key: str) -> Path:
+    path = meshy_store.state_dir() / "retakes"
+    path.mkdir(parents=True, exist_ok=True)
+    return path / hashlib.sha256(key.encode()).hexdigest()
+
+
+def retakes(key: str) -> int:
+    """How many takes of a repeatable operation ended failed or canceled."""
+    try:
+        return int(_retakes_record(key).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def note_failed_take(key: str) -> None:
+    _retakes_record(key).write_text(str(retakes(key) + 1), encoding="utf-8")
+
+
 def _trusted_download(url: str) -> str:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -172,6 +190,7 @@ class Jobs:
         self.client = client or Client(self.tick)
         self.sleep = sleep
         self.opener = opener
+        self.repeatable: dict[str, str] = {}  # task id -> the key its request_id was derived from
 
     def tick(self, message: str, frac: float = 0.0) -> None:
         # Canvas 0.21 forwards only worker stages that carry a fraction, so every stage carries one.
@@ -182,11 +201,16 @@ class Jobs:
     def create(self, tool: str, arguments: dict, *, repeatable: bool = False) -> str:
         """Start one Meshy task. A generation gets a new request_id, so running a card again makes a new take.
         A ``repeatable`` operation (a remesh or a rig: the same model and settings give the same result) gets a
-        request_id derived from them, so running it again answers from the first task for 30 days, uncharged."""
+        request_id derived from them, so running it again answers from the first task for 30 days, uncharged.
+        Meshy answers a request_id with its task even when that task failed, so a take that failed or was canceled
+        moves the derivation on, and the next run starts a new take."""
         arguments = {k: v for k, v in arguments.items() if v is not None and v != ""}
+        key = None
         if repeatable:
             key = json.dumps({"tool": tool, **arguments}, sort_keys=True)
-            arguments["request_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "meshy-unreal-canvas:" + key))
+            failed = retakes(key)
+            arguments["request_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "meshy-unreal-canvas:" + key +
+                                                      (f"#{failed}" if failed else "")))
         else:
             arguments["request_id"] = str(uuid.uuid4())
         for attempt in range(3):
@@ -201,6 +225,8 @@ class Jobs:
         task_id = result.get("task_id")
         if not task_id:
             raise RuntimeError(f"Meshy did not start {tool}")
+        if key:
+            self.repeatable[task_id] = key
         return task_id
 
     def patient(self, tool: str, arguments: dict, frac: float = 0.0) -> dict:
@@ -230,6 +256,8 @@ class Jobs:
                 self.tick(f"{label}: done", end)
                 return task
             if status in FAILED:
+                if task_id in self.repeatable:
+                    note_failed_take(self.repeatable[task_id])
                 reason = _text(task.get("error"))
                 raise RuntimeError(f"Meshy {label.lower()} {status.lower()}" + (f": {reason}" if reason else ""))
             self.tick(f"{label}: {progress}%", start + (end - start) * progress / 100)
@@ -262,16 +290,18 @@ class Jobs:
                     raise RuntimeError(f"Uploading {noun} to Meshy failed")
         return slot["upload_id"]
 
-    def download(self, task_id: str, name: str, animation: str | None = None) -> Path:
-        arguments = {"task_id": task_id, "format": "glb"}
+    def download(self, task: dict, name: str, animation: str | None = None) -> Path:
+        """Download a succeeded task (as get_task answered it) as GLB. get_task lists no ``formats`` when the user's
+        plan cannot download the model, and a refused download then says so."""
+        arguments = {"task_id": task["task_id"], "format": "glb"}
         if animation:
             arguments["animation"] = animation
         try:
             link = self.patient("download_model", arguments, 0.96)
-        except NetworkError:
+        except ToolError as error:
+            if not task.get("formats"):
+                raise RuntimeError(f"{error} (your Meshy plan cannot download this model)") from None
             raise
-        except RuntimeError as error:
-            raise RuntimeError(f"{error} (downloading a Meshy model needs a plan that allows downloads)") from None
         return self.fetch(link.get("url", ""), name, _check_glb)
 
     def fetch(self, url: str, name: str, check) -> Path:
@@ -331,7 +361,7 @@ class Jobs:
                   "pose_mode": _pose(job.get("pose_mode"))}
         if len(images) > 1:
             if ai_model not in ("latest", "meshy-7", "meshy-6", "meshy-6-lite"):
-                raise ValueError(f"{ai_model} does not take several views; choose Meshy latest, 6 or 6 Lite")
+                raise ValueError(f"{ai_model} does not take several views; choose Meshy latest, 7, 6 or 6 Lite")
             tool, upload_key = "multi_image_to_3d", "image_upload_ids"
             arguments = {**common, **geometry_args(ai_model, job.get("topology"), job.get("target_polycount")),
                          "ai_model": ai_model}
@@ -353,9 +383,9 @@ class Jobs:
         arguments[upload_key] = uploads if upload_key == "image_upload_ids" else uploads[0]
         self.tick("Starting Meshy image to 3D", 0.02)
         task_id = self.create(tool, arguments)
-        self.wait(task_id, "Image to 3D", 0.05, 0.95)
+        task = self.wait(task_id, "Image to 3D", 0.05, 0.95)
         self.tick("Downloading the model", 0.96)
-        glb = self.download(task_id, "meshy.glb")
+        glb = self.download(task, "meshy.glb")
         remember(glb, task_id)
         return {"glb_path": str(glb), "task_id": task_id}
 
@@ -369,7 +399,7 @@ class Jobs:
                         **geometry_args(ai_model, job.get("topology"), job.get("target_polycount"))}
         self.tick("Starting Meshy text to 3D", 0.02)
         preview = self.create("text_to_3d_preview", preview_args)
-        self.wait(preview, "Preview", 0.03, 0.5 if textured else 0.95)
+        task = self.wait(preview, "Preview", 0.03, 0.5 if textured else 0.95)
         task_id = preview
         if textured:
             self.tick("Texturing the preview", 0.5)
@@ -378,9 +408,9 @@ class Jobs:
                 "enable_pbr": _flag(job.get("enable_pbr"), False),
                 "texture_prompt": texture_prompt,
             })
-            self.wait(task_id, "Texture", 0.52, 0.95)
+            task = self.wait(task_id, "Texture", 0.52, 0.95)
         self.tick("Downloading the model", 0.96)
-        glb = self.download(task_id, "meshy.glb")
+        glb = self.download(task, "meshy.glb")
         remember(glb, task_id)
         return {"glb_path": str(glb), "task_id": task_id}
 
@@ -400,10 +430,10 @@ class Jobs:
         self.tick("Starting Meshy auto-rig", 0.02)
         rig = self.create("rig_model", {"task_id": task_id, "height_meters": height if height and height > 0 else None},
                           repeatable=True)
-        self.wait(rig, "Rigging", 0.05, 0.95)
+        task = self.wait(rig, "Rigging", 0.05, 0.95)
         animation = _text(job.get("animation"))
         self.tick("Downloading the rigged character", 0.96)
-        glb = self.download(rig, "meshy-rig.glb", animation if animation in ("walking", "running") else None)
+        glb = self.download(task, "meshy-rig.glb", animation if animation in ("walking", "running") else None)
         return {"glb_path": str(glb), "task_id": rig}
 
     def imagegen(self) -> dict:
@@ -446,9 +476,9 @@ class Jobs:
         remeshed = self.create("remesh_model", {"task_id": task_id,
                                                 "topology": topology if topology in ("triangle", "quad") else None,
                                                 "target_polycount": count}, repeatable=True)
-        self.wait(remeshed, "Remesh", 0.05, 0.95)
+        task = self.wait(remeshed, "Remesh", 0.05, 0.95)
         self.tick("Downloading the model", 0.96)
-        glb = self.download(remeshed, "meshy-remesh.glb")
+        glb = self.download(task, "meshy-remesh.glb")
         remember(glb, remeshed)
         return {"glb_path": str(glb), "task_id": remeshed}
 
@@ -486,9 +516,9 @@ class Jobs:
             arguments["texture_image_upload_id"] = self.upload(references[0], "image")
         self.tick("Starting Meshy texturing", 0.04)
         task_id = self.create("texture_model", arguments)
-        self.wait(task_id, "Texture", 0.06, 0.95)
+        task = self.wait(task_id, "Texture", 0.06, 0.95)
         self.tick("Downloading the model", 0.96)
-        glb = self.download(task_id, "meshy-texture.glb")
+        glb = self.download(task, "meshy-texture.glb")
         remember(glb, task_id)
         return {"glb_path": str(glb), "task_id": task_id}
 
@@ -505,7 +535,10 @@ class Jobs:
             balance = client.call("get_balance", {}).get("balance")
         except meshy_auth.SignInRequired:
             return {"text": "Sign-in required: run the Meshy Sign In card"}
-        return {"text": f"Signed in to Meshy · {balance} credits" if balance is not None else "Signed in to Meshy"}
+        parts = ["Signed in to Meshy"] + ([f"{balance} credits"] if balance is not None else [])
+        # The answer's note says how many downloads the plan has left; the rest of a note is meant for agents.
+        parts += [line for line in client.note.splitlines() if line.startswith("Downloads")]
+        return {"text": " · ".join(parts)}
 
 
 def handle(kind: str):

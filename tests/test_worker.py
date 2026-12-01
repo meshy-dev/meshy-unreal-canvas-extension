@@ -187,6 +187,38 @@ class WorkerTests(unittest.TestCase):
             ids.setdefault("text", set()).add(client.args("text_to_3d_preview")["request_id"])
         self.assertEqual((len(ids["remesh"]), len(ids["rig"]), len(ids["text"])), (1, 1, 2))
 
+    def test_a_failed_take_is_not_answered_again(self):
+        # Meshy answers a request_id with its task even when that task failed, so the next run asks anew.
+        _, _, made = self.run_job("image", {"image": str(self.image)})
+        rig = {"mesh": made["glb_path"], "height_meters": "1.7"}
+        client = FakeClient({"task-rig_model": [("FAILED", 0)]})
+        with self.assertRaisesRegex(RuntimeError, "failed: too dark"):
+            self.run_job("rig", rig, client)
+        failed = client.args("rig_model")["request_id"]
+        _, client, _ = self.run_job("rig", rig)
+        retake = client.args("rig_model")["request_id"]
+        _, client, _ = self.run_job("rig", rig)
+        self.assertNotEqual(retake, failed)
+        self.assertEqual(client.args("rig_model")["request_id"], retake)  # a take that succeeded is answered again
+
+    def test_a_refused_download_names_the_plan_only_when_get_task_lists_no_formats(self):
+        def refusing(formats):
+            client = FakeClient()
+            original = client.call
+
+            def call(name, arguments):
+                if name == "download_model":
+                    raise meshy_worker.ToolError("download_model: refused")
+                result = original(name, arguments)
+                return {**result, "formats": formats} if name == "get_task" and formats else result
+            client.call = call
+            return client
+
+        with self.assertRaisesRegex(RuntimeError, "refused \\(your Meshy plan cannot download this model\\)"):
+            self.run_job("image", {"image": str(self.image)}, refusing(None))
+        with self.assertRaisesRegex(RuntimeError, "refused$"):
+            self.run_job("image", {"image": str(self.image)}, refusing(["glb", "fbx"]))
+
     def test_a_network_outage_after_creating_does_not_lose_the_task(self):
         client = FakeClient()
         original = client.call
@@ -345,6 +377,27 @@ class WorkerTests(unittest.TestCase):
 
 
 class McpClientTests(unittest.TestCase):
+    def test_note_is_the_text_before_the_answer(self):
+        text = 'Downloads left on the free plan as of now: 3 of 10 this period.\n{"balance":5,"prices":{}}'
+        self.assertEqual(meshy_mcp._note([text]), "Downloads left on the free plan as of now: 3 of 10 this period.")
+        self.assertEqual(meshy_mcp._note(['{"balance":5}']), "")
+
+    def test_status_shows_credits_and_downloads_left(self):
+        class Balance:
+            note = "Downloads: unlimited on this plan.\nSomething for the agent."
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call(self, name, arguments):
+                return {"balance": 120, "prices": {}}
+
+        job = FakeJob({})
+        with mock.patch.object(meshy_auth, "signed_in", return_value=True), \
+                mock.patch.object(meshy_worker, "Client", Balance):
+            result = meshy_worker.Jobs(job, FakeClient()).status()
+        self.assertEqual(result["text"], "Signed in to Meshy · 120 credits · Downloads: unlimited on this plan.")
+
     def test_reply_reads_event_stream(self):
         payload = b'event: message\ndata: {"jsonrpc":"2.0","id":7,"result":{"ok":true}}\n\n'
         self.assertEqual(meshy_mcp._reply("text/event-stream", payload, 7)["result"], {"ok": True})

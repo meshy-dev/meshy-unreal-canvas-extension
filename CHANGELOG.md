@@ -15,12 +15,14 @@
 - **Meshy Text to 3D** card: a preview, then a texture when Texture is on.
 - **Meshy Multi-View to 3D**, **Meshy Remesh** and **Meshy Retexture** nodes for Graphs, and
   **Meshy Auto-Rig (Meshy account)** for Auto-Rig cards, with the walking and running animations.
-- **Meshy Sign In** and **Meshy Account Status** cards.
+- **Meshy Sign In** and **Meshy Account Status** cards. Account Status shows your credits and how many
+  downloads your plan has left.
 - Quads or a face count turn on Meshy's remesh; options a model cannot take (a quad mesh from a
   smart-topology model, PBR maps from Meshy N1, a texture resolution a texture model does not make,
   a prompt over 800 characters) are refused before anything is uploaded or charged.
 - Running a remesh or a rig again on the same model and settings answers from the first task for
-  30 days, without a second charge. A network outage after a task starts is waited out instead of
-  losing the result.
+  30 days, without a second charge; after a take that failed, running it again starts a new one. A
+  network outage after a task starts is waited out instead of losing the result.
 - `publishing/check_mcp_contract.py`: checks every call the worker makes against the hosted MCP's
-  tools, live or against the saved copy in `tests/fixtures/`.
+  tools, live or against the saved copy in `tests/fixtures/`, and lists the tools, parameters and
+  values the server offers that the plugin does not use yet.

@@ -86,6 +86,7 @@ const TEXT_DEFAULTS = {
 const MODELS = [
   { value: "latest", label: "Meshy latest" },
   { value: "meshy-7.1", label: "Meshy 7.1" },
+  { value: "meshy-7", label: "Meshy 7" },
   { value: "meshy-6", label: "Meshy 6" },
   { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
   { value: "meshy-t2.5", label: "Meshy T2.5 (low poly)" },
@@ -171,6 +172,7 @@ const MULTI_DEFAULTS = {
 };
 const MULTI_MODELS = [
   { value: "latest", label: "Meshy latest" },
+  { value: "meshy-7", label: "Meshy 7" },
   { value: "meshy-6", label: "Meshy 6" },
   { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
 ];

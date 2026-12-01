@@ -9,7 +9,8 @@ against the server's tools/list (live, or a saved copy):
 - the answer fields the worker reads are still in its output schema;
 - the option lists of the cards (dist/index.js) and of the service schemas agree.
 
-Values and parameters the server offers that the cards never send are listed as notices: a new model to add, say.
+Tools, parameters and values the server offers that the plugin never sends are listed as notices: a new model or a
+new tool to add, say.
 
     python publishing/check_mcp_contract.py --live            # needs a Meshy sign-in, or MESHY_API_KEY
     python publishing/check_mcp_contract.py --tools FILE      # a saved tools/list (a JSON array)
@@ -38,10 +39,12 @@ import meshy_worker  # noqa: E402
 # The answer fields the worker reads from each tool.
 READS = {
     "create_upload": ["upload_id", "upload_url", "upload_method", "upload_headers"],
-    "get_task": ["status", "progress", "error", "image_urls", "texturable"],
+    "get_task": ["status", "progress", "error", "image_urls", "texturable", "formats"],
     "download_model": ["url"],
     "get_balance": ["balance"],
 }
+# Tools the worker calls outside the cards' option matrix: the Account Status card's balance.
+CALLED_ELSEWHERE = {"get_balance"}
 CREATES = ("image_to_3d", "multi_image_to_3d", "text_to_3d_preview", "text_to_3d_refine", "text_to_image",
            "image_to_image", "texture_model", "remesh_model", "rig_model")
 for _tool in CREATES:
@@ -126,7 +129,7 @@ class Recorder:
             return {"upload_id": "up", "upload_url": "https://uploads.example/x", "upload_method": "PUT",
                     "upload_headers": {}}
         if name == "get_task":
-            return {"task_id": arguments["task_id"], "status": "SUCCEEDED", "progress": 100,
+            return {"task_id": arguments["task_id"], "status": "SUCCEEDED", "progress": 100, "formats": ["glb"],
                     "texturable": self.texturable, "image_urls": ["https://assets.meshy.ai/x.png"]}
         if name == "download_model":
             return {"url": f"https://assets.meshy.ai/{arguments['task_id']}/model.glb"}
@@ -286,6 +289,9 @@ def check(tools: list[dict]) -> tuple[list[str], list[str], dict]:
             errors.append(f"{problem}  [{service_id}]")
         for name, value in arguments.items():
             sent[tool][name].add(json.dumps(value) if not isinstance(value, str) else value)
+    called = {tool for _, tool, _ in calls} | CALLED_ELSEWHERE
+    for tool in sorted(set(by_name) - called):
+        notices.append(f"{tool}: a tool the server offers that the plugin never calls")
     for tool in sorted({tool for _, tool, _ in calls} & set(by_name)):
         output = by_name[tool].get("outputSchema")
         if output:
@@ -329,7 +335,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     tools = load_tools(args)
     if args.save:
-        Path(args.save).write_text(json.dumps(tools, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        # The parts the check reads: the descriptions change more often than the contract does.
+        saved = sorted(({k: t[k] for k in ("name", "inputSchema", "outputSchema") if k in t} for t in tools),
+                       key=lambda t: t["name"])
+        Path(args.save).write_text(json.dumps(saved, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     errors, notices, stats = check(tools)
     print(f"Checked {stats['distinct']} distinct calls to {len(stats['tools'])} tools "
           f"({stats['refused_locally']} option sets refused by the worker's own checks).")

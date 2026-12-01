@@ -16,7 +16,7 @@ To try an untagged copy, start the Canvas server with `--plugins-root <folder th
 
 ## Sign in
 
-The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, and your credit balance.
+The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
 
 - The session is kept for your operating-system account only: on Windows it is encrypted with DPAPI, on macOS it goes in the login Keychain, and on Linux in the Secret Service (`secret-tool`).
 - To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder. You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
@@ -32,7 +32,7 @@ The first Meshy run opens Meshy's sign-in page in your browser. Sign in and appr
 - **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
 - **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
 
-Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download models, the run fails after generating and says so. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
+Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
 
 ## Develop
 
