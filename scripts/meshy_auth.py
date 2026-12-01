@@ -1,7 +1,7 @@
 """Sign in to Meshy's hosted MCP server with OAuth 2.1 (authorization code + PKCE, loopback callback).
 
-Follows Meshy's hosted-server guide: discovery from the MCP server's protected resource metadata, dynamic client
-registration as a public client, the `resource` indicator on every grant, `iss` checked on the callback, rotating
+Follows Meshy's hosted-server guide: discovery from the MCP server's protected resource metadata, the public client
+Meshy registered for this plugin, the `resource` indicator on every grant, `iss` checked on the callback, rotating
 refresh tokens refreshed one at a time. A Meshy API key in ``MESHY_API_KEY`` replaces the sign-in (for automation);
 it is read from the environment only and never stored.
 
@@ -29,9 +29,11 @@ import meshy_store
 VERSION = "0.1.0"
 USER_AGENT = f"meshy-unreal-canvas/{VERSION}"
 RESOURCE = os.environ.get("MESHY_MCP_URL", "https://mcp.meshy.ai/mcp")
-CLIENT_NAMES = ("Meshy for Unreal Canvas", "Unreal Canvas extension")
-CLIENT_URI = "https://github.com/meshy-dev/meshy-unreal-canvas-extension"
 CALLBACK_PATH = "/callback"
+# Meshy registered this plugin as a public client with a loopback callback, whose port Meshy does not compare
+# (RFC 8252 7.3), so it signs in without registering itself.
+CLIENT = {"client_id": "meshy-unreal-canvas", "redirect_uri": f"http://127.0.0.1{CALLBACK_PATH}",
+          "client_name": "Meshy for Unreal Canvas"}
 SIGN_IN_TIMEOUT = 600
 EXPIRY_MARGIN = 60
 
@@ -82,7 +84,7 @@ def _oauth_error(status: int, payload: bytes) -> str:
     return str(_json(payload).get("error") or f"http_{status}")
 
 
-# --- Discovery and registration ------------------------------------------------------------------------------------
+# --- Discovery -----------------------------------------------------------------------------------------------------
 
 def discover(resource: str = RESOURCE) -> dict:
     parts = urlsplit(resource)
@@ -98,32 +100,8 @@ def discover(resource: str = RESOURCE) -> dict:
         raise RuntimeError("Meshy's sign-in server did not describe itself")
     if "S256" not in asm.get("code_challenge_methods_supported", []):
         raise RuntimeError("Meshy's sign-in server does not offer PKCE")
-    keys = ("authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint")
+    keys = ("authorization_endpoint", "token_endpoint", "revocation_endpoint")
     return {"resource": resource, "issuer": issuer, **{k: asm.get(k) for k in keys}}
-
-
-def register(server: dict) -> dict:
-    """Register this extension as a public client with a loopback callback (RFC 7591)."""
-    last = None
-    for name in CLIENT_NAMES:
-        status, _, payload = http("POST", server["registration_endpoint"], body={
-            "client_name": name,
-            "client_uri": CLIENT_URI,
-            "redirect_uris": [f"http://127.0.0.1{CALLBACK_PATH}"],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
-        })
-        client = _json(payload)
-        if status in (200, 201) and client.get("client_id"):
-            loopback = [u for u in client.get("redirect_uris", []) if u.startswith("http://127.0.0.1")]
-            if not loopback:
-                raise RuntimeError("Meshy did not accept a loopback callback for this extension")
-            return {"client_id": client["client_id"], "redirect_uri": loopback[0], "client_name": name}
-        last = _oauth_error(status, payload)
-        if last != "invalid_client_metadata":
-            break
-    raise RuntimeError(f"Meshy refused to register this extension ({last})")
 
 
 # --- Sign-in -------------------------------------------------------------------------------------------------------
@@ -161,13 +139,7 @@ def sign_in(tick, *, open_browser=webbrowser.open) -> dict:
     """Run the browser sign-in and store the session. ``tick(message)`` reports what the user should do; it may
     raise to cancel (the worker's cancel), which closes the callback server."""
     server = discover()
-    session = meshy_store.load()
-    client = None
-    if session.get("issuer") == server["issuer"] and session.get("client_id"):
-        client = {k: session[k] for k in ("client_id", "redirect_uri", "client_name") if k in session}
-    if client is None:
-        tick("Registering Unreal Canvas with Meshy")
-        client = register(server)
+    client = dict(CLIENT)  # also for a session an earlier version registered a client for: it signs in again as this one
 
     verifier = _b64url(secrets.token_bytes(32))
     challenge = _b64url(hashlib.sha256(verifier.encode()).digest())
@@ -229,8 +201,6 @@ def sign_in(tick, *, open_browser=webbrowser.open) -> dict:
     tokens = _json(payload)
     if status != 200 or not tokens.get("access_token"):
         error = _oauth_error(status, payload)
-        if error == "invalid_client":
-            client = None
         _save(server, client, None)
         raise RuntimeError(f"Meshy sign-in failed ({error})")
     return _save(server, client, tokens)
@@ -243,7 +213,6 @@ def _save(server: dict, client: dict | None, tokens: dict | None, previous: dict
         "token_endpoint": server["token_endpoint"],
         "revocation_endpoint": server.get("revocation_endpoint"),
         "authorization_endpoint": server.get("authorization_endpoint"),
-        "registration_endpoint": server.get("registration_endpoint"),
     }
     if client:
         session.update(client)
@@ -294,7 +263,7 @@ def access_token(tick, *, rejected: str | None = None, interactive: bool = True)
             tokens = _json(payload)
             if status == 200 and tokens.get("access_token"):
                 server = {k: session.get(k) for k in ("resource", "issuer", "token_endpoint", "revocation_endpoint",
-                                                     "authorization_endpoint", "registration_endpoint")}
+                                                     "authorization_endpoint")}
                 client = {k: session[k] for k in ("client_id", "redirect_uri", "client_name") if k in session}
                 # Refresh tokens rotate: the new one is stored before the new access token is used.
                 return _save(server, client, tokens, previous=session)["access_token"]
@@ -313,7 +282,7 @@ def access_token(tick, *, rejected: str | None = None, interactive: bool = True)
 
 
 def sign_out() -> bool:
-    """Revoke the authorization (best effort) and forget the tokens. Keeps the client registration."""
+    """Revoke the authorization (best effort) and forget the tokens."""
     with meshy_store.locked():
         session = meshy_store.load()
         token = session.get("refresh_token") or session.get("access_token")
