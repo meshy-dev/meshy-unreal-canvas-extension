@@ -314,6 +314,11 @@ const ANIMATE_SOURCES = [{ value: "library", label: "Library actions" }, { value
 const ANIMATE_MODES = [{ value: "prime", label: "Prime (10 credits)" }, { value: "swift", label: "Swift (3 credits)" }];
 const MAX_ACTIONS = 10;
 const actionList = (text) => String(text || "").split(",").map((s) => s.trim()).filter(Boolean);
+// What an Actions entry names, as the worker reads it: an id ("1024" or "Name (1024)"), else a name.
+const actionKey = (entry) => {
+  const id = /^(\d+)$/.exec(entry) || /\((\d+)\)\s*$/.exec(entry);
+  return id ? `#${id[1]}` : entry.toLowerCase();
+};
 
 function AnimateEditor({ node, canvasId }) {
   const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
@@ -321,6 +326,8 @@ function AnimateEditor({ node, canvasId }) {
   const [search, setSearch] = useState("");
   const [library, setLibrary] = useState({ busy: false, message: "", actions: [] });
   const chosen = actionList(p.actions);
+  const picked = new Set(chosen.map(actionKey));
+  const offered = library.actions.filter((a) => !picked.has(`#${a.id}`) && !picked.has(String(a.name).toLowerCase()));
   const motion = p.source === "motion";
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
 
@@ -337,14 +344,14 @@ function AnimateEditor({ node, canvasId }) {
   }
 
   function add(id) {
-    const action = library.actions.find((a) => String(a.id) === id);
+    const action = offered.find((a) => String(a.id) === id);  // an action already in Actions is not offered again
     if (!action || chosen.length >= MAX_ACTIONS) return;
     setParam("actions", [...chosen, `${action.name} (${action.id})`].join(", "));
   }
 
   const matches = [
-    { value: "", label: `Add one of ${library.actions.length} matches` },
-    ...library.actions.map((a) => ({ value: String(a.id), label: a.category ? `${a.name} · ${a.category}` : a.name })),
+    { value: "", label: `Add one of ${offered.length} matches` },
+    ...offered.map((a) => ({ value: String(a.id), label: a.category ? `${a.name} · ${a.category}` : a.name })),
   ];
   return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
     note("Wire a character Meshy Auto-Rig made into Character."),
@@ -358,7 +365,7 @@ function AnimateEditor({ node, canvasId }) {
         find();
       },
     })),
-    !motion && library.actions.length > 0 && row("Matches", "matches",
+    !motion && offered.length > 0 && row("Matches", "matches",
       h(CustomSelect, { value: "", options: matches, onChange: add })),
     !motion && library.message && note(library.message),
     !motion && row("Actions", "actions", h("input", {

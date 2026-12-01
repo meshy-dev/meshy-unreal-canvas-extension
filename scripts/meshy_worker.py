@@ -63,6 +63,10 @@ def _flag(value, default: bool) -> bool:
 MAX_PROMPT = 800
 MAX_MOTION_PROMPT = 400
 MAX_ACTIONS = 10
+# The credits the animation tools' descriptions state (get_balance does not list them): a motion by mode, and each
+# action animate_model plays, a motion counting as one.
+MOTION_CREDITS = {"prime": 10, "swift": 3}
+ACTION_CREDITS = 3
 SMART_MAX_FACES = {"meshy-t2": 15000, "meshy-t2.5": 30000}
 TEXTURE_RESOLUTIONS = {"meshy-7": ("2k", "4k", "8k"), "meshy-6": ("2k", "4k"), "meshy-6-lite": ("2k",),
                        "meshy-n1": ("2k",)}
@@ -543,6 +547,12 @@ class Jobs:
         if self.client.call("get_task", {"task_id": rig}).get("task_type") != "rigging":
             raise ValueError("Meshy Animate takes the character Meshy Auto-Rig made: wire Auto-Rig's result")
         if motion:
+            # Two charges: check the balance covers both, so a motion is never paid for without its clip.
+            need = MOTION_CREDITS[mode] + ACTION_CREDITS
+            balance = self.client.call("get_balance", {}).get("balance")
+            if isinstance(balance, int) and balance < need:
+                raise ValueError(f"A {mode} motion played on the character costs {need} credits "
+                                 f"({MOTION_CREDITS[mode]} + {ACTION_CREDITS}); the Meshy balance is {balance}")
             self.tick("Starting Meshy text to motion", 0.02)
             made = self.create("text_to_motion", {"prompt": prompt, "duration": duration, "mode": mode})
             self.wait(made, "Motion", 0.03, 0.5)

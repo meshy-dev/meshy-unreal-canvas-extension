@@ -39,9 +39,10 @@ class FakeJob(dict):
 class FakeClient:
     """Answers tool calls from a script: create tools return a task id, get_task walks through states."""
 
-    def __init__(self, states=None):
+    def __init__(self, states=None, balance=1000):
         self.calls = []
         self.states = states or {}
+        self.balance = balance
 
     def call(self, name, arguments):
         self.calls.append((name, dict(arguments)))
@@ -54,6 +55,8 @@ class FakeClient:
             status, progress = queue.pop(0) if len(queue) > 1 else queue[0]
             return {"task_id": arguments["task_id"], "status": status, "progress": progress, "error": "too dark",
                     "task_type": {"task-rig_model": "rigging"}.get(arguments["task_id"], "image-to-3d")}
+        if name == "get_balance":
+            return {"balance": self.balance, "prices": {}}
         if name == "list_animations":
             return {"animations": [{"action_id": 1, "name": "Dance", "category": "Dancing", "rig_type": "biped"},
                                    {"action_id": 2, "name": "Wave", "category": "Greeting", "rig_type": "biped"},
@@ -448,6 +451,18 @@ class WorkerTests(unittest.TestCase):
                 self.run_job("animate", {"mesh": character, **fields}, client)
             spent = [name for name in client.names() if name in ("animate_model", "text_to_motion", "create_upload")]
             self.assertEqual(spent, [], fields)
+
+    def test_a_motion_is_not_paid_for_without_its_clip(self):
+        character = self.rigged()
+        motion = {"mesh": character, "source": "motion", "motion_prompt": "a person waves"}
+        client = FakeClient(balance=12)  # Prime is 10 + 3
+        with self.assertRaisesRegex(ValueError, "costs 13 credits .* balance is 12"):
+            self.run_job("animate", motion, client)
+        self.assertFalse({"text_to_motion", "animate_model"} & set(client.names()))
+        _, client, _ = self.run_job("animate", {**motion, "mode": "swift"}, FakeClient(balance=6))  # 3 + 3
+        self.assertEqual(client.args("text_to_motion")["mode"], "swift")
+        _, client, _ = self.run_job("animate", {"mesh": character, "actions": "1"}, FakeClient(balance=0))
+        self.assertNotIn("get_balance", client.names())  # one charge: Meshy refuses it before spending
 
     def test_animations_lists_actions_a_humanoid_can_play(self):
         _, client, result = self.run_job("animations", {"search": "a"})

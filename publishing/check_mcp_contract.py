@@ -150,7 +150,7 @@ class Recorder:
         if name == "download_model":
             return {"url": f"https://assets.meshy.ai/{arguments['task_id']}/model.glb"}
         if name == "get_balance":
-            return {"balance": 1}
+            return {"balance": 1000}
         return {"task_id": f"task-{name}-{len(self.calls)}", "task_type": name, "status": "CREATED"}
 
 
