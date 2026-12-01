@@ -11,8 +11,10 @@
 - **Meshy Image (Meshy account)** in the Image toolshelf: text to image, or image to image when a
   picture is connected as its reference.
 - **Meshy Image to 3D (Meshy account)** for Mesh cards, with the Meshy model, texture model, PBR maps,
-  texture prompt, topology, face count and pose.
+  texture prompt, geometry detail (Meshy 7's 2K and 4K passes), topology, face count and pose.
 - **Meshy Text to 3D** card: a preview, then a texture when Texture is on.
+- When Meshy is not offering a tool to your sign-in, the card says so instead of showing the server's
+  raw refusal.
 - **Meshy Multi-View to 3D**, **Meshy Remesh** and **Meshy Retexture** nodes for Graphs, and
   **Meshy Auto-Rig (Meshy account)** for Auto-Rig cards, with the walking and running animations.
 - **Meshy Sign In** and **Meshy Account Status** cards. Account Status shows your credits and how many

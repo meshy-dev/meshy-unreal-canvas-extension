@@ -187,6 +187,24 @@ class WorkerTests(unittest.TestCase):
             ids.setdefault("text", set()).add(client.args("text_to_3d_preview")["request_id"])
         self.assertEqual((len(ids["remesh"]), len(ids["rig"]), len(ids["text"])), (1, 1, 2))
 
+    def test_geometry_detail_is_meshy_7s(self):
+        _, client, _ = self.run_job("image", {"image": str(self.image), "ai_model": "meshy-7.1",
+                                              "geometry_resolution": "4k"})
+        self.assertEqual(client.args("image_to_3d")["geometry_resolution"], "4k")
+        _, client, _ = self.run_job("text", {"prompt": "chair", "ai_model": "latest", "geometry_resolution": "2k",
+                                             "should_texture": False})
+        self.assertEqual(client.args("text_to_3d_preview")["geometry_resolution"], "2k")
+        _, client, _ = self.run_job("image", {"image": str(self.image), "geometry_resolution": "standard"})
+        self.assertNotIn("geometry_resolution", client.args("image_to_3d"))
+        for fields, message in (({"ai_model": "meshy-6", "geometry_resolution": "2k"}, "Meshy 7's"),
+                                ({"ai_model": "meshy-7", "geometry_resolution": "4k"}, "needs Meshy 7.1")):
+            client = FakeClient()
+            with self.assertRaisesRegex(ValueError, message):
+                self.run_job("image", {"image": str(self.image), **fields}, client)
+            self.assertEqual(client.calls, [])  # refused before anything is uploaded or charged
+        with self.assertRaisesRegex(ValueError, "made from one picture"):
+            self.run_job("text", {"prompt": "chair", "ai_model": "meshy-7.1", "geometry_resolution": "4k"})
+
     def test_a_failed_take_is_not_answered_again(self):
         # Meshy answers a request_id with its task even when that task failed, so the next run asks anew.
         _, _, made = self.run_job("image", {"image": str(self.image)})
@@ -426,6 +444,18 @@ class McpClientTests(unittest.TestCase):
         with mock.patch.object(meshy_auth, "access_token", fake_token), mock.patch.object(meshy_auth, "http", fake_http):
             self.assertEqual(client.call("get_balance", {}), {"balance": 3})
         self.assertEqual(tokens, [None, "old"])
+
+    def test_a_tool_the_server_does_not_offer_says_so(self):
+        client = meshy_mcp.Client()
+        client._initialized = True
+        refusal = meshy_mcp.RpcError('Meshy MCP refused tools/call: unknown tool "rig_model"', -32602)
+        with mock.patch.object(client, "_rpc", side_effect=refusal):
+            with self.assertRaisesRegex(meshy_mcp.ToolUnavailable, "not offering rig_model right now"):
+                client.call("rig_model", {})
+        other = meshy_mcp.RpcError("Meshy MCP refused tools/call: invalid params", -32602)
+        with mock.patch.object(client, "_rpc", side_effect=other):
+            with self.assertRaisesRegex(meshy_mcp.RpcError, "invalid params"):
+                client.call("rig_model", {})
 
     def test_tool_error_carries_server_reason(self):
         client = meshy_mcp.Client()

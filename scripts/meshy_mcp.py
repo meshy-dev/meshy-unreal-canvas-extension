@@ -16,11 +16,24 @@ import meshy_auth
 
 PROTOCOL_VERSION = "2025-11-25"
 MAX_RETRIES = 3
+INVALID_PARAMS = -32602  # JSON-RPC; the server's answer to a tool it does not offer
 _ids = itertools.count(1)
 
 
 class ToolError(RuntimeError):
     """The server refused a tool call; the message is the server's reason."""
+
+
+class ToolUnavailable(RuntimeError):
+    """The server does not offer this tool to this sign-in right now."""
+
+
+class RpcError(RuntimeError):
+    """The server refused an MCP request; ``code`` is its JSON-RPC error code."""
+
+    def __init__(self, message: str, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class NetworkError(RuntimeError):
@@ -84,7 +97,7 @@ class Client:
             raise RuntimeError(f"Meshy MCP gave no answer to {method}")
         if "error" in reply:
             error = reply["error"] or {}
-            raise RuntimeError(f"Meshy MCP refused {method}: {error.get('message') or error.get('code')}")
+            raise RpcError(f"Meshy MCP refused {method}: {error.get('message') or error.get('code')}", error.get("code"))
         return reply.get("result") or {}
 
     def initialize(self) -> dict:
@@ -114,7 +127,13 @@ class Client:
     def call(self, name: str, arguments: dict) -> dict:
         if not self._initialized:
             self.initialize()
-        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        try:
+            result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        except RpcError as error:
+            if error.code == INVALID_PARAMS and "unknown tool" in str(error):
+                raise ToolUnavailable(f"Meshy is not offering {name} right now. Try again later; if it keeps "
+                                      "happening, update Meshy for Unreal Canvas.") from None
+            raise
         texts = [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
         self.note = _note(texts)
         if result.get("isError"):

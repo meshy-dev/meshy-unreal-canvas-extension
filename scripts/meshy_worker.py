@@ -80,6 +80,21 @@ def _pose(value) -> str | None:
     return pose if pose in ("t-pose", "a-pose") else None
 
 
+def geometry_detail(ai_model: str, value, *, one_picture: bool) -> str | None:
+    """Meshy 7's finer geometry passes, 2k and 4k, as the create tools take geometry_resolution; standard sends none.
+    They cost more credits and need a paid plan, which Meshy checks. 4k is made from one picture, on Meshy 7.1."""
+    detail = _text(value)
+    if detail not in ("2k", "4k"):
+        return None
+    if ai_model not in ("latest", "meshy-7.1", "meshy-7"):
+        raise ValueError(f"{detail.upper()} geometry is Meshy 7's: choose Meshy latest, 7.1 or 7, or Standard detail")
+    if detail == "4k" and not one_picture:
+        raise ValueError("4K geometry is made from one picture: choose 2K or Standard detail")
+    if detail == "4k" and ai_model == "meshy-7":
+        raise ValueError("4K geometry needs Meshy 7.1: choose it, or 2K detail")
+    return detail
+
+
 def geometry_args(ai_model: str, topology, polycount) -> dict:
     """Topology and face count as Meshy's create tools take them. Smart topology (meshy-t2, meshy-t2.5) builds the
     mesh at the face count and makes triangles only. On the other models both act only through a remesh, which is off
@@ -360,6 +375,8 @@ class Jobs:
         common = {"should_texture": textured, "enable_pbr": pbr, "texture_prompt": texture_prompt,
                   "pose_mode": _pose(job.get("pose_mode"))}
         if len(images) > 1:
+            if geometry_detail(ai_model, job.get("geometry_resolution"), one_picture=True):
+                raise ValueError("Several views make Standard detail only: choose it")
             if ai_model not in ("latest", "meshy-7", "meshy-6", "meshy-6-lite"):
                 raise ValueError(f"{ai_model} does not take several views; choose Meshy latest, 7, 6 or 6 Lite")
             tool, upload_key = "multi_image_to_3d", "image_upload_ids"
@@ -377,7 +394,9 @@ class Jobs:
                 if geometry.get("topology") == "quad":
                     raise ValueError("Meshy N1 takes no quad remesh: choose triangles, or use Meshy Remesh afterwards")
             tool, upload_key = "image_to_3d", "image_upload_id"
-            arguments = {**common, **geometry, "ai_model": ai_model, "texture_model": texture_model or None}
+            arguments = {**common, **geometry, "ai_model": ai_model, "texture_model": texture_model or None,
+                         "geometry_resolution": geometry_detail(ai_model, job.get("geometry_resolution"),
+                                                                one_picture=True)}
         self.tick("Uploading to Meshy")
         uploads = [self.upload_image(path) for path in images]
         arguments[upload_key] = uploads if upload_key == "image_upload_ids" else uploads[0]
@@ -396,6 +415,8 @@ class Jobs:
         texture_prompt = _prompt(job.get("texture_prompt"), "texture prompt") if textured else None
         ai_model = _text(job.get("ai_model")) or "latest"
         preview_args = {"prompt": prompt, "ai_model": ai_model, "pose_mode": _pose(job.get("pose_mode")),
+                        "geometry_resolution": geometry_detail(ai_model, job.get("geometry_resolution"),
+                                                               one_picture=False),
                         **geometry_args(ai_model, job.get("topology"), job.get("target_polycount"))}
         self.tick("Starting Meshy text to 3D", 0.02)
         preview = self.create("text_to_3d_preview", preview_args)

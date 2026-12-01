@@ -66,6 +66,22 @@
     },
     {
       "type": "select",
+      "key": "geometry_resolution",
+      "label": "Geometry detail",
+      "default": "standard",
+      "options": [
+        {
+          "value": "standard",
+          "label": "Standard"
+        },
+        {
+          "value": "2k",
+          "label": "2K, finer (Meshy 7, paid plans, more credits)"
+        }
+      ]
+    },
+    {
+      "type": "select",
       "key": "topology",
       "label": "Topology",
       "default": "triangle",
@@ -123,7 +139,8 @@
       "texture_prompt": "{{params.texture_prompt}}",
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
-      "pose_mode": "{{params.pose_mode}}"
+      "pose_mode": "{{params.pose_mode}}",
+      "geometry_resolution": "{{params.geometry_resolution}}"
     },
     "outputs": {
       "mesh": "glb_path"

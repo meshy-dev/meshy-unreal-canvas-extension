@@ -55,6 +55,7 @@ CARD_OPTIONS = [
     ("MODELS", "meshy-canvas-text", "ai_model"),
     ("TOPOLOGY", "meshy-canvas-text", "topology"),
     ("POSES", "meshy-canvas-text", "pose_mode"),
+    ("TEXT_DETAILS", "meshy-canvas-text", "geometry_resolution"),
     ("MULTI_MODELS", "meshy-canvas-multiview", "ai_model"),
     ("TEXTURE_MODELS", "meshy-canvas-retexture", "ai_model"),
     ("RESOLUTIONS", "meshy-canvas-retexture", "texture_resolution"),

@@ -81,7 +81,7 @@ const note = (text) => h("p", {
 // On a canvas a card has no pins and runs from its settings; in a graph, a wired prompt replaces the typed one.
 const TEXT_DEFAULTS = {
   prompt: "", ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
-  topology: "triangle", target_polycount: 0, pose_mode: "none",
+  topology: "triangle", target_polycount: 0, pose_mode: "none", geometry_resolution: "standard",
 };
 const MODELS = [
   { value: "latest", label: "Meshy latest" },
@@ -93,6 +93,11 @@ const MODELS = [
   { value: "meshy-t2", label: "Meshy T2 (low poly, fast)" },
 ];
 const TOPOLOGY = [{ value: "triangle", label: "Triangles" }, { value: "quad", label: "Quads (remeshes)" }];
+const TEXT_DETAILS = [
+  { value: "standard", label: "Standard" },
+  { value: "2k", label: "2K, finer (Meshy 7, paid plans, more credits)" },
+];
+const MESHY_7 = ["latest", "meshy-7.1", "meshy-7"];
 const POSES = [
   { value: "none", label: "As described" }, { value: "t-pose", label: "T-pose (to rig)" },
   { value: "a-pose", label: "A-pose" },
@@ -119,6 +124,9 @@ function TextEditor({ node, canvasId }) {
     p.should_texture && row("Texture prompt", "texture_prompt", h("input", {
       value: p.texture_prompt, maxLength: 800, placeholder: "Optional: how the texture should look",
       style: { ...inputStyle, width: "100%" }, onChange: (e) => setParam("texture_prompt", e.target.value),
+    })),
+    MESHY_7.includes(p.ai_model) && row("Geometry detail", "geometry_resolution", h(CustomSelect, {
+      value: p.geometry_resolution, options: TEXT_DETAILS, onChange: (v) => setParam("geometry_resolution", v),
     })),
     !lowPoly && row("Topology", "topology", h(CustomSelect, {
       value: p.topology, options: TOPOLOGY, onChange: (v) => setParam("topology", v),
@@ -327,7 +335,8 @@ const CARDS = {
   },
   status: {
     label: "Meshy Account Status",
-    description: "Shows whether this computer is signed in to Meshy, and your Meshy credit balance.",
+    description: "Shows whether this computer is signed in to Meshy, your Meshy credit balance and how many " +
+      "downloads your plan has left.",
   },
 };
 
