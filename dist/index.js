@@ -103,6 +103,15 @@ const POSES = [
   { value: "a-pose", label: "A-pose" },
 ];
 
+// The settings the Text to 3D card shows for its model: Geometry detail is Meshy 7's, and a low-poly model makes
+// triangles alone. A card saved with a hidden setting runs as the card shows it.
+function textParamsFor(params) {
+  const out = { ...params };
+  if (!MESHY_7.includes(out.ai_model)) out.geometry_resolution = "standard";
+  if (String(out.ai_model).startsWith("meshy-t")) out.topology = "triangle";
+  return out;
+}
+
 function TextEditor({ node, canvasId }) {
   const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
   const p = { ...TEXT_DEFAULTS, ...node.params };
@@ -114,7 +123,14 @@ function TextEditor({ node, canvasId }) {
       style: { ...inputStyle, width: "100%", resize: "vertical" },
       onChange: (e) => setParam("prompt", e.target.value),
     })),
-    row("Model", "ai_model", h(CustomSelect, { value: p.ai_model, options: MODELS, onChange: (v) => setParam("ai_model", v) })),
+    row("Model", "ai_model", h(CustomSelect, {
+      value: p.ai_model, options: MODELS, onChange: (v) => {
+        setParam("ai_model", v);
+        // Settings the new model hides go back to what it makes, so a hidden choice never blocks a run.
+        const hidden = textParamsFor({ ...p, ai_model: v });
+        ["geometry_resolution", "topology"].forEach((key) => hidden[key] !== p[key] && setParam(key, hidden[key]));
+      },
+    })),
     row("Texture", "should_texture", h(CheckboxParamInput, {
       checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
     })),
@@ -162,7 +178,7 @@ registerNodeKind({
       const prompt = wired || String(node.params.prompt ?? "").trim();
       if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
       const result = await runWorkerJob("meshy-canvas-text",
-        { params: { ...TEXT_DEFAULTS, ...node.params, prompt } },
+        { params: textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt }) },
         { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
       if (!result.mesh) throw new Error("Meshy returned no model.");
       return { outputFilePaths: { "output.glb": result.mesh } };

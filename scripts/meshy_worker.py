@@ -195,8 +195,11 @@ def retakes(key: str) -> int:
         return 0
 
 
-def note_failed_take(key: str) -> None:
-    _retakes_record(key).write_text(str(retakes(key) + 1), encoding="utf-8")
+def note_failed_take(key: str, take: int) -> None:
+    """Take ``take`` of a repeatable operation failed: the next run asks for the take after it. Never moves back, so a
+    late report of an old failure does not skip a later take that succeeded."""
+    if retakes(key) <= take:
+        _retakes_record(key).write_text(str(take + 1), encoding="utf-8")
 
 
 def _trusted_download(url: str) -> str:
@@ -234,7 +237,7 @@ class Jobs:
         self.client = client or Client(self.tick)
         self.sleep = sleep
         self.opener = opener
-        self.repeatable: dict[str, str] = {}  # task id -> the key its request_id was derived from
+        self.repeatable: dict[str, tuple[str, int]] = {}  # task id -> the key and take its request_id came from
 
     def tick(self, message: str, frac: float = 0.0) -> None:
         # Canvas 0.21 forwards only worker stages that carry a fraction, so every stage carries one.
@@ -249,12 +252,12 @@ class Jobs:
         Meshy answers a request_id with its task even when that task failed, so a take that failed or was canceled
         moves the derivation on, and the next run starts a new take."""
         arguments = {k: v for k, v in arguments.items() if v is not None and v != ""}
-        key = None
+        key, take = None, 0
         if repeatable:
             key = json.dumps({"tool": tool, **arguments}, sort_keys=True)
-            failed = retakes(key)
+            take = retakes(key)
             arguments["request_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "meshy-unreal-canvas:" + key +
-                                                      (f"#{failed}" if failed else "")))
+                                                      (f"#{take}" if take else "")))
         else:
             arguments["request_id"] = str(uuid.uuid4())
         for attempt in range(3):
@@ -270,7 +273,7 @@ class Jobs:
         if not task_id:
             raise RuntimeError(f"Meshy did not start {tool}")
         if key:
-            self.repeatable[task_id] = key
+            self.repeatable[task_id] = (key, take)
         return task_id
 
     def patient(self, tool: str, arguments: dict, frac: float = 0.0) -> dict:
@@ -301,7 +304,7 @@ class Jobs:
                 return task
             if status in FAILED:
                 if task_id in self.repeatable:
-                    note_failed_take(self.repeatable[task_id])
+                    note_failed_take(*self.repeatable[task_id])
                 reason = _text(task.get("error"))
                 raise RuntimeError(f"Meshy {label.lower()} {status.lower()}" + (f": {reason}" if reason else ""))
             self.tick(f"{label}: {progress}%", start + (end - start) * progress / 100)

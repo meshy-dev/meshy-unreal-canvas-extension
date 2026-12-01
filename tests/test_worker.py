@@ -225,6 +225,24 @@ class WorkerTests(unittest.TestCase):
         self.assertNotEqual(retake, failed)
         self.assertEqual(client.args("rig_model")["request_id"], retake)  # a take that succeeded is answered again
 
+    def test_a_late_failure_report_does_not_skip_a_take_that_succeeded(self):
+        # Two cards with the same mesh and settings share take 0, which fails. One reports it and its rerun makes
+        # take 1, which succeeds; the other reports take 0's failure afterwards. The next run still answers from take 1.
+        _, _, made = self.run_job("image", {"image": str(self.image)})
+        rig = {"mesh": made["glb_path"], "height_meters": "1.7"}
+        late = FakeJob({"out_dir": str(self.root / "late"), **rig})
+        late_jobs = meshy_worker.Jobs(late, FakeClient({"task-rig_model": [("FAILED", 0)]}), sleep=lambda s: None,
+                                      opener=self.opener)
+        late_jobs.create("rig_model", {"task_id": "task-image_to_3d", "height_meters": 1.7}, repeatable=True)
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            self.run_job("rig", rig, FakeClient({"task-rig_model": [("FAILED", 0)]}))
+        _, client, _ = self.run_job("rig", rig)
+        take1 = client.args("rig_model")["request_id"]
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            late_jobs.wait("task-rig_model", "Rigging", 0, 1)  # the late report of take 0
+        _, client, _ = self.run_job("rig", rig)
+        self.assertEqual(client.args("rig_model")["request_id"], take1)
+
     def test_a_refused_download_names_the_plan_only_when_get_task_lists_no_formats(self):
         def refusing(formats):
             client = FakeClient()
