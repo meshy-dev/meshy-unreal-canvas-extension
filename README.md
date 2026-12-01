@@ -31,6 +31,7 @@ The first Meshy run opens Meshy's sign-in page in your browser. Sign in and appr
 - **Remesh.** In a Graph, wire a model this plugin made into **Meshy Remesh**, and choose triangles or quads and a face count. Its texture is kept.
 - **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
 - **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
+- **Animate.** In a Graph, wire a character **Meshy Auto-Rig** made into **Meshy Animate**. Under **Library actions**, type a search such as *dance* in **Search** and press Enter, then pick matches to add them: up to 10 actions, played in order, 3 credits each. **Actions** stays editable, so you can also type an action's name or id. Under **Describe a motion**, write the movement (up to 400 characters), its length (2 to 10 seconds) and the mode: Prime costs 10 credits and Swift 3, plus 3 to play it on the character. The result is one animated GLB. Running it again with the same library actions is free for 30 days.
 
 Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
 
@@ -40,11 +41,11 @@ Each run downloads the model as GLB, and the download counts toward your monthly
 manifest.json                 plugin manifest (Canvas plugin API 1)
 schemas/                      provider, models and the services Canvas lists
 worker-specs/                 the Python worker Canvas runs for those services
-scripts/meshy_worker.py       job handlers: imagegen, image, multiview, text, rig, remesh, retexture, login, status
+scripts/meshy_worker.py       job handlers: imagegen, image, multiview, text, rig, animate, animations, remesh, retexture, login, status
 scripts/meshy_mcp.py          stateless MCP client for the hosted server
 scripts/meshy_auth.py         OAuth 2.1 sign-in, refresh and sign-out
 scripts/meshy_store.py        the OS-protected session store
-dist/index.js                 Text to 3D, Multi-View, Remesh, Retexture, Sign In and Status cards
+dist/index.js                 Text to 3D, Multi-View, Remesh, Retexture, Animate, Sign In and Status cards
 tests/                        offline tests (python -m unittest discover -s tests)
 tests/fixtures/               a saved copy of the hosted server's tools/list
 publishing/                   the contract check and the version check that CI runs

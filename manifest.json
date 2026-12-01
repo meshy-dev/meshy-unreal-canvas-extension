@@ -16,6 +16,8 @@
       "meshy-canvas-multiview",
       "meshy-canvas-text",
       "meshy-canvas-rig",
+      "meshy-canvas-animate",
+      "meshy-canvas-animations",
       "meshy-canvas-remesh",
       "meshy-canvas-retexture",
       "meshy-canvas-login",
@@ -26,6 +28,7 @@
       "meshyCanvas.multiview",
       "meshyCanvas.remesh",
       "meshyCanvas.retexture",
+      "meshyCanvas.animate",
       "meshyCanvas.login",
       "meshyCanvas.status"
     ]

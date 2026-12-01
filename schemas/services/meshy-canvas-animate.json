@@ -1,0 +1,84 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-animate",
+  "label": "Meshy Animate",
+  "category": "worker",
+  "capabilities": [
+    "meshy-animate"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "select",
+      "key": "source",
+      "label": "Source",
+      "default": "library",
+      "options": [
+        {
+          "value": "library",
+          "label": "Library actions"
+        },
+        {
+          "value": "motion",
+          "label": "Describe a motion"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "key": "actions",
+      "label": "Actions",
+      "default": "",
+      "placeholder": "Library actions played in order, such as Hip Hop Dance (1024), Wave"
+    },
+    {
+      "type": "text",
+      "key": "motion_prompt",
+      "label": "Motion",
+      "default": "",
+      "placeholder": "a person jumps twice and waves"
+    },
+    {
+      "type": "number",
+      "key": "duration",
+      "label": "Length (seconds)",
+      "min": 2,
+      "max": 10,
+      "step": 0.5,
+      "default": 4
+    },
+    {
+      "type": "select",
+      "key": "mode",
+      "label": "Mode",
+      "default": "prime",
+      "options": [
+        {
+          "value": "prime",
+          "label": "Prime (10 credits)"
+        },
+        {
+          "value": "swift",
+          "label": "Swift (3 credits)"
+        }
+      ]
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-animate",
+    "inputs": {
+      "mesh": "{{inputs.mesh}}",
+      "source": "{{params.source}}",
+      "actions": "{{params.actions}}",
+      "motion_prompt": "{{params.motion_prompt}}",
+      "duration": "{{params.duration}}",
+      "mode": "{{params.mode}}"
+    },
+    "outputs": {
+      "mesh": "glb_path"
+    }
+  }
+}

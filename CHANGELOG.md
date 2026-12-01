@@ -17,6 +17,9 @@
   raw refusal.
 - **Meshy Multi-View to 3D**, **Meshy Remesh** and **Meshy Retexture** nodes for Graphs, and
   **Meshy Auto-Rig (Meshy account)** for Auto-Rig cards, with the walking and running animations.
+- **Meshy Animate** node for Graphs: a character Meshy Auto-Rig made plays up to 10 actions of Meshy's
+  animation library in order, found by searching the library from its settings, or a motion described in
+  words (2 to 10 seconds), as one animated GLB.
 - **Meshy Sign In** and **Meshy Account Status** cards. Account Status shows your credits and how many
   downloads your plan has left.
 - Quads or a face count turn on Meshy's remesh; options a model cannot take (a quad mesh from a

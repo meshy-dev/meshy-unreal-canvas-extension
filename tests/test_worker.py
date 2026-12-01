@@ -52,7 +52,13 @@ class FakeClient:
         if name == "get_task":
             queue = self.states.setdefault(arguments["task_id"], [("IN_PROGRESS", 40), ("SUCCEEDED", 100)])
             status, progress = queue.pop(0) if len(queue) > 1 else queue[0]
-            return {"task_id": arguments["task_id"], "status": status, "progress": progress, "error": "too dark"}
+            return {"task_id": arguments["task_id"], "status": status, "progress": progress, "error": "too dark",
+                    "task_type": {"task-rig_model": "rigging"}.get(arguments["task_id"], "image-to-3d")}
+        if name == "list_animations":
+            return {"animations": [{"action_id": 1, "name": "Dance", "category": "Dancing", "rig_type": "biped"},
+                                   {"action_id": 2, "name": "Wave", "category": "Greeting", "rig_type": "biped"},
+                                   {"action_id": 3, "name": "Trot", "category": "Walking", "rig_type": "quadruped"}],
+                    "total": 3}
         if name == "download_model":
             return {"url": "https://assets.meshy.ai/tasks/" + arguments["task_id"] + "/model.glb"}
         return {"task_id": f"task-{name}", "task_type": name, "status": "CREATED"}
@@ -373,6 +379,62 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(client.args("rig_model")["height_meters"], 1.8)
         self.assertEqual(client.args("download_model")["animation"], "walking")
         self.assertTrue(result["glb_path"].endswith("meshy-rig.glb"))
+
+    def rigged(self):
+        _, _, made = self.run_job("image", {"image": str(self.image), "pose_mode": "t-pose"})
+        _, _, rig = self.run_job("rig", {"mesh": made["glb_path"], "animation": "walking"})
+        return rig["glb_path"]
+
+    def test_animate_plays_library_actions_in_order(self):
+        character = self.rigged()
+        ids = set()
+        for run in range(2):
+            _, client, result = self.run_job("animate", {"mesh": character, "source": "library",
+                                                         "actions": "Dance (1), wave"})
+            args = client.args("animate_model")
+            ids.add(args["request_id"])
+        self.assertEqual(client.args("get_task")["task_id"], "task-rig_model")
+        self.assertEqual(client.args("list_animations")["search"], "wave")  # a name is looked up; "Name (id)" is not
+        self.assertEqual((args["task_id"], args["action_ids"]), ("task-rig_model", [1, 2]))
+        self.assertNotIn("motion_task_id", args)
+        self.assertEqual(len(ids), 1)  # the same actions on the same rig answer from the first clip
+        self.assertNotIn("text_to_motion", client.names())
+        self.assertNotIn("animation", client.args("download_model"))
+        self.assertTrue(result["glb_path"].endswith("meshy-animation.glb"))
+
+    def test_animate_makes_a_motion_from_words(self):
+        character = self.rigged()
+        _, client, _ = self.run_job("animate", {"mesh": character, "source": "motion",
+                                                "motion_prompt": "a person jumps twice", "duration": "2.5",
+                                                "mode": "swift"})
+        motion = client.args("text_to_motion")
+        self.assertEqual((motion["prompt"], motion["duration"], motion["mode"]), ("a person jumps twice", 2.5, "swift"))
+        self.assertEqual(client.args("animate_model")["motion_task_id"], "task-text_to_motion")
+        self.assertNotIn("action_ids", client.args("animate_model"))
+        self.assertLess(client.names().index("text_to_motion"), client.names().index("animate_model"))
+
+    def test_animate_refuses_before_spending(self):
+        character = self.rigged()
+        _, _, model = self.run_job("image", {"image": str(self.image)})
+        for fields, message in (
+                ({"actions": ", ".join(str(i) for i in range(1, 12))}, "at most 10 actions"),
+                ({"actions": ""}, "Add at least one action"),
+                ({"source": "motion", "motion_prompt": ""}, "Describe the motion"),
+                ({"source": "motion", "motion_prompt": "x" * 401}, "up to 400 characters"),
+                ({"source": "motion", "motion_prompt": "wave", "duration": "3.3"}, "steps of half a second"),
+                ({"actions": "1, 1"}, "listed twice"),
+                ({"actions": "Moonwalk"}, "no action called 'Moonwalk'"),
+                ({"actions": "1", "mesh": model["glb_path"]}, "wire Auto-Rig's result")):
+            client = FakeClient()
+            with self.assertRaisesRegex(ValueError, message):
+                self.run_job("animate", {"mesh": character, **fields}, client)
+            spent = [name for name in client.names() if name in ("animate_model", "text_to_motion", "create_upload")]
+            self.assertEqual(spent, [], fields)
+
+    def test_animations_lists_actions_a_humanoid_can_play(self):
+        _, client, result = self.run_job("animations", {"search": "a"})
+        self.assertEqual([a["id"] for a in result["actions"]], [1, 2])  # the quadruped action is left out
+        self.assertEqual(client.args("list_animations"), {"search": "a", "limit": 200})
 
     def test_untrusted_download_host_is_refused(self):
         with self.assertRaisesRegex(ValueError, "unexpected host"):

@@ -1,0 +1,31 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-animations",
+  "label": "Meshy Animation Library",
+  "category": "worker",
+  "capabilities": [
+    "meshy-animations"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "text",
+      "key": "search",
+      "label": "Search",
+      "default": ""
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-animations",
+    "inputs": {
+      "search": "{{params.search}}"
+    },
+    "outputs": {
+      "actions": "actions",
+      "text": "text"
+    }
+  }
+}
