@@ -574,6 +574,22 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(meshy_auth._fresh(session, "a"))
         self.assertFalse(meshy_auth._fresh({"access_token": "a", "expires_at": time.time() + 30}, None))
 
+    def test_sign_in_timeout_says_what_to_do(self):
+        server = {"issuer": "https://meshy.example", "authorization_endpoint": "https://meshy.example/authorize",
+                  "resource": "https://mcp.example/mcp"}
+        session = {"issuer": server["issuer"], "client_id": "c", "redirect_uri": "http://127.0.0.1/callback"}
+        with mock.patch.object(meshy_auth, "discover", return_value=server), \
+                mock.patch.object(meshy_store, "load", return_value=session), \
+                mock.patch.object(meshy_auth, "SIGN_IN_TIMEOUT", 0):
+            with self.assertRaisesRegex(meshy_auth.SignInTimedOut, "run this card again"):
+                meshy_auth.sign_in(lambda message: None, open_browser=lambda url: True)
+
+    def test_card_shows_the_sign_in_timeout(self):
+        timed_out = meshy_auth.SignInTimedOut("Sign-in timed out: ... then run this card again")
+        with mock.patch.object(meshy_auth, "access_token", side_effect=timed_out):
+            with self.assertRaisesRegex(meshy_auth.SignInTimedOut, "run this card again"):
+                meshy_worker.handle("login")(FakeJob({}))
+
     @unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows only")
     def test_dpapi_round_trip(self):
         sealed = meshy_store._dpapi(b"secret", protect=True)

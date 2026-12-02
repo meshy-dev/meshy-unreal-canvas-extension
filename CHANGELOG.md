@@ -4,8 +4,8 @@
 
 ### Added
 
-- First version of Meshy for Unreal Canvas, a plugin for Unreal Canvas 0.21 (plugin API 1) in Unreal
-  Engine 5.9. It signs in with your Meshy account through OAuth 2.1 (no API key to paste) and calls
+- First version of Meshy for Unreal Canvas, a plugin for Unreal Canvas 0.21 or later (plugin API 1;
+  tested on 0.24.0) in Unreal Engine 5.9. It signs in with your Meshy account through OAuth 2.1 (no API key to paste) and calls
   Meshy's hosted MCP server (`https://mcp.meshy.ai/mcp`). Its Python worker uses the standard library
   only, so Canvas installs no packages for it.
 - **Meshy Image (Meshy account)** in the Image toolshelf: text to image, or image to image when a
@@ -19,9 +19,11 @@
   **Meshy Auto-Rig (Meshy account)** for Auto-Rig cards, with the walking and running animations.
 - **Meshy Animate** node for Graphs: a character Meshy Auto-Rig made plays up to 10 actions of Meshy's
   animation library in order, found by searching the library from its settings, or a motion described in
-  words (2 to 10 seconds), as one animated GLB.
+  words (2 to 10 seconds), as one GLB: one animation clip per library action, in order, or one for the
+  motion.
 - **Meshy Sign In** and **Meshy Account Status** cards. Account Status shows your credits and how many
-  downloads your plan has left.
+  downloads your plan has left. A sign-in left unfinished in the browser for 10 minutes stops and says
+  to finish it and run the card again.
 - Quads or a face count turn on Meshy's remesh; options a model cannot take (a quad mesh from a
   smart-topology model, PBR maps from Meshy N1, a texture resolution a texture model does not make,
   a prompt over 800 characters) are refused before anything is uploaded or charged.

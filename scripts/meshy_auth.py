@@ -40,6 +40,10 @@ class SignInRequired(RuntimeError):
     """No usable Meshy session, and this call may not open a sign-in."""
 
 
+class SignInTimedOut(RuntimeError):
+    """The browser sign-in was not finished in time. Not an ``OSError``, so the card shows its message."""
+
+
 class TransientAuthError(RuntimeError):
     """Meshy could not check or refresh the credential just now. Keep the tokens; try again."""
 
@@ -194,7 +198,8 @@ def sign_in(tick, *, open_browser=webbrowser.open) -> dict:
         last_tick = time.monotonic()
         while not handler.done.wait(1.0):
             if time.monotonic() > deadline:
-                raise TimeoutError("Meshy sign-in timed out")
+                raise SignInTimedOut(f"Sign-in timed out: sign in to Meshy and approve Unreal Canvas in your browser "
+                                     f"within {SIGN_IN_TIMEOUT // 60} minutes, then run this card again")
             if time.monotonic() - last_tick > 15:
                 tick("Waiting for you to approve Unreal Canvas on the Meshy page")
                 last_tick = time.monotonic()

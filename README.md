@@ -4,7 +4,7 @@ Generate pictures and 3D models with your own Meshy account inside Unreal Canvas
 
 The plugin connects to Meshy's hosted MCP server (`https://mcp.meshy.ai/mcp`) and signs you in with your Meshy account through OAuth 2.1, so there is no API key to paste. Generations spend your Meshy credits.
 
-It targets Unreal Canvas 0.21.0 (plugin API 1). The worker uses only the Python standard library, so Canvas installs no Python packages for it.
+It needs Unreal Canvas 0.21.0 or later (plugin API 1) and is tested on Unreal Canvas 0.24.0. The worker uses only the Python standard library, so Canvas installs no Python packages for it.
 
 ## Install in Unreal Canvas
 
@@ -31,7 +31,7 @@ The first Meshy run opens Meshy's sign-in page in your browser. Sign in and appr
 - **Remesh.** In a Graph, wire a model this plugin made into **Meshy Remesh**, and choose triangles or quads and a face count. Its texture is kept.
 - **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
 - **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
-- **Animate.** In a Graph, wire a character **Meshy Auto-Rig** made into **Meshy Animate**. Under **Library actions**, type a search such as *dance* in **Search** and press Enter, then pick matches to add them: up to 10 actions, played in order, 3 credits each. **Actions** stays editable, so you can also type an action's name or id. Under **Describe a motion**, write the movement (up to 400 characters), its length (2 to 10 seconds) and the mode: Prime costs 10 credits and Swift 3, plus 3 to play it on the character. The result is one animated GLB. Running it again with the same library actions is free for 30 days.
+- **Animate.** In a Graph, wire a character **Meshy Auto-Rig** made into **Meshy Animate**. Under **Library actions**, type a search such as *dance* in **Search** and press Enter, then pick matches to add them: up to 10 actions, played in order, 3 credits each. **Actions** stays editable, so you can also type an action's name or id. Under **Describe a motion**, write the movement (up to 400 characters), its length (2 to 10 seconds) and the mode: Prime costs 10 credits and Swift 3, plus 3 to play it on the character. The result is one GLB: each library action is an animation clip of its own, in the order listed, and a described motion is one clip. Running it again with the same library actions is free for 30 days.
 
 Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
 
