@@ -16,11 +16,24 @@ import meshy_auth
 
 PROTOCOL_VERSION = "2025-11-25"
 MAX_RETRIES = 3
+INVALID_PARAMS = -32602  # JSON-RPC; the server's answer to a tool it does not offer
 _ids = itertools.count(1)
 
 
 class ToolError(RuntimeError):
     """The server refused a tool call; the message is the server's reason."""
+
+
+class ToolUnavailable(RuntimeError):
+    """The server does not offer this tool to this sign-in right now."""
+
+
+class RpcError(RuntimeError):
+    """The server refused an MCP request; ``code`` is its JSON-RPC error code."""
+
+    def __init__(self, message: str, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class NetworkError(RuntimeError):
@@ -35,6 +48,7 @@ class Client:
         self.protocol = PROTOCOL_VERSION
         self._token = None
         self._initialized = False
+        self.note = ""  # the server's note to the last tool answer, such as the downloads a plan has left
 
     # --- transport ---
 
@@ -83,7 +97,7 @@ class Client:
             raise RuntimeError(f"Meshy MCP gave no answer to {method}")
         if "error" in reply:
             error = reply["error"] or {}
-            raise RuntimeError(f"Meshy MCP refused {method}: {error.get('message') or error.get('code')}")
+            raise RpcError(f"Meshy MCP refused {method}: {error.get('message') or error.get('code')}", error.get("code"))
         return reply.get("result") or {}
 
     def initialize(self) -> dict:
@@ -113,8 +127,15 @@ class Client:
     def call(self, name: str, arguments: dict) -> dict:
         if not self._initialized:
             self.initialize()
-        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        try:
+            result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        except RpcError as error:
+            if error.code == INVALID_PARAMS and "unknown tool" in str(error):
+                raise ToolUnavailable(f"Meshy is not offering {name} right now. Try again later; if it keeps "
+                                      "happening, update Meshy for Unreal Canvas.") from None
+            raise
         texts = [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
+        self.note = _note(texts)
         if result.get("isError"):
             raise ToolError(f"{name}: " + (" ".join(texts).strip() or "refused by Meshy"))
         if isinstance(result.get("structuredContent"), dict):
@@ -127,6 +148,18 @@ class Client:
             if isinstance(value, dict):
                 return value
         return {"text": "\n".join(texts)}
+
+
+def _note(texts: list[str]) -> str:
+    """The note in a tool answer's text, which is the note followed by the answer as one line of JSON."""
+    lines = [line.strip() for line in "\n".join(texts).strip().splitlines() if line.strip()]
+    if lines:
+        try:
+            json.loads(lines[-1])
+            lines.pop()
+        except ValueError:
+            pass
+    return "\n".join(lines)
 
 
 def _reply(content_type: str, payload: bytes, request_id) -> dict | None:

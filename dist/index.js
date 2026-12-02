@@ -81,21 +81,36 @@ const note = (text) => h("p", {
 // On a canvas a card has no pins and runs from its settings; in a graph, a wired prompt replaces the typed one.
 const TEXT_DEFAULTS = {
   prompt: "", ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
-  topology: "triangle", target_polycount: 0, pose_mode: "none",
+  topology: "triangle", target_polycount: 0, pose_mode: "none", geometry_resolution: "standard",
 };
 const MODELS = [
   { value: "latest", label: "Meshy latest" },
   { value: "meshy-7.1", label: "Meshy 7.1" },
+  { value: "meshy-7", label: "Meshy 7" },
   { value: "meshy-6", label: "Meshy 6" },
   { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
   { value: "meshy-t2.5", label: "Meshy T2.5 (low poly)" },
   { value: "meshy-t2", label: "Meshy T2 (low poly, fast)" },
 ];
 const TOPOLOGY = [{ value: "triangle", label: "Triangles" }, { value: "quad", label: "Quads (remeshes)" }];
+const TEXT_DETAILS = [
+  { value: "standard", label: "Standard" },
+  { value: "2k", label: "2K, finer (Meshy 7, paid plans, more credits)" },
+];
+const MESHY_7 = ["latest", "meshy-7.1", "meshy-7"];
 const POSES = [
   { value: "none", label: "As described" }, { value: "t-pose", label: "T-pose (to rig)" },
   { value: "a-pose", label: "A-pose" },
 ];
+
+// The settings the Text to 3D card shows for its model: Geometry detail is Meshy 7's, and a low-poly model makes
+// triangles alone. A card saved with a hidden setting runs as the card shows it.
+function textParamsFor(params) {
+  const out = { ...params };
+  if (!MESHY_7.includes(out.ai_model)) out.geometry_resolution = "standard";
+  if (String(out.ai_model).startsWith("meshy-t")) out.topology = "triangle";
+  return out;
+}
 
 function TextEditor({ node, canvasId }) {
   const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
@@ -108,7 +123,14 @@ function TextEditor({ node, canvasId }) {
       style: { ...inputStyle, width: "100%", resize: "vertical" },
       onChange: (e) => setParam("prompt", e.target.value),
     })),
-    row("Model", "ai_model", h(CustomSelect, { value: p.ai_model, options: MODELS, onChange: (v) => setParam("ai_model", v) })),
+    row("Model", "ai_model", h(CustomSelect, {
+      value: p.ai_model, options: MODELS, onChange: (v) => {
+        setParam("ai_model", v);
+        // Settings the new model hides go back to what it makes, so a hidden choice never blocks a run.
+        const hidden = textParamsFor({ ...p, ai_model: v });
+        ["geometry_resolution", "topology"].forEach((key) => hidden[key] !== p[key] && setParam(key, hidden[key]));
+      },
+    })),
     row("Texture", "should_texture", h(CheckboxParamInput, {
       checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
     })),
@@ -118,6 +140,9 @@ function TextEditor({ node, canvasId }) {
     p.should_texture && row("Texture prompt", "texture_prompt", h("input", {
       value: p.texture_prompt, maxLength: 800, placeholder: "Optional: how the texture should look",
       style: { ...inputStyle, width: "100%" }, onChange: (e) => setParam("texture_prompt", e.target.value),
+    })),
+    MESHY_7.includes(p.ai_model) && row("Geometry detail", "geometry_resolution", h(CustomSelect, {
+      value: p.geometry_resolution, options: TEXT_DETAILS, onChange: (v) => setParam("geometry_resolution", v),
     })),
     !lowPoly && row("Topology", "topology", h(CustomSelect, {
       value: p.topology, options: TOPOLOGY, onChange: (v) => setParam("topology", v),
@@ -153,7 +178,7 @@ registerNodeKind({
       const prompt = wired || String(node.params.prompt ?? "").trim();
       if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
       const result = await runWorkerJob("meshy-canvas-text",
-        { params: { ...TEXT_DEFAULTS, ...node.params, prompt } },
+        { params: textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt }) },
         { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
       if (!result.mesh) throw new Error("Meshy returned no model.");
       return { outputFilePaths: { "output.glb": result.mesh } };
@@ -171,6 +196,7 @@ const MULTI_DEFAULTS = {
 };
 const MULTI_MODELS = [
   { value: "latest", label: "Meshy latest" },
+  { value: "meshy-7", label: "Meshy 7" },
   { value: "meshy-6", label: "Meshy 6" },
   { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
 ];
@@ -325,7 +351,8 @@ const CARDS = {
   },
   status: {
     label: "Meshy Account Status",
-    description: "Shows whether this computer is signed in to Meshy, and your Meshy credit balance.",
+    description: "Shows whether this computer is signed in to Meshy, your Meshy credit balance and how many " +
+      "downloads your plan has left.",
   },
 };
 

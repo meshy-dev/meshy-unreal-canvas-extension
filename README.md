@@ -16,7 +16,7 @@ To try an untagged copy, start the Canvas server with `--plugins-root <folder th
 
 ## Sign in
 
-The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, and your credit balance.
+The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
 
 - The session is kept for your operating-system account only: on Windows it is encrypted with DPAPI, on macOS it goes in the login Keychain, and on Linux in the Secret Service (`secret-tool`).
 - To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder. You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
@@ -25,14 +25,14 @@ The first Meshy run opens Meshy's sign-in page in your browser. Sign in and appr
 ## Generate
 
 - **Text to image and image to image.** In the Image toolshelf (or an Image Generator card), choose **Meshy Image (Meshy account)** and write a prompt. With no picture connected it makes a new one; with a picture connected as its reference it makes a changed one, such as the same object from another side. Pick the aspect ratio in its settings.
-- **Image to 3D.** In a Mesh card, choose **Meshy Image to 3D (Meshy account)** and connect one picture. The settings are the Meshy model, the texture model, texture and PBR, an optional texture prompt, topology, face count and pose. Pick **T-pose** if you plan to rig the result. Canvas 0.21 passes a plugin's mesh model one picture only; for several views, use **Meshy Multi-View to 3D** below.
+- **Image to 3D.** In a Mesh card, choose **Meshy Image to 3D (Meshy account)** and connect one picture. The settings are the Meshy model, the texture model, texture and PBR, an optional texture prompt, geometry detail, topology, face count and pose. Geometry detail 2K or 4K is Meshy 7's finer pass (4K on Meshy 7.1), for paid plans and more credits; Text to 3D offers 2K. Pick **T-pose** if you plan to rig the result. Canvas 0.21 passes a plugin's mesh model one picture only; for several views, use **Meshy Multi-View to 3D** below.
 - **Text to 3D.** Place **Insert → Meshy for Unreal Canvas → Meshy Text to 3D**, write the prompt in its settings (**Edit**, or the Inspector), and select **Run**. In a graph, you can wire text into its prompt pin instead. With **Texture** on, Meshy makes a preview and then textures it, and you pay for both steps. With **Texture** off, you get the untextured preview. It is a card of its own because Canvas 0.21's Mesh card always hands a plugin's model a picture.
 - **Multi-view to 3D.** In a Graph, add **Meshy Multi-View to 3D** (right-click → search "Meshy"), wire two to four pictures of the same object from different sides into **Front**, **View 2**, **View 3** and **View 4**, and run it. It needs a Graph because a card on a canvas has no pins.
 - **Remesh.** In a Graph, wire a model this plugin made into **Meshy Remesh**, and choose triangles or quads and a face count. Its texture is kept.
 - **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
 - **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
 
-Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download models, the run fails after generating and says so. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
+Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
 
 ## Develop
 
