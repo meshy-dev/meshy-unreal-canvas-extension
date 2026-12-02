@@ -4,19 +4,26 @@ Generate pictures and 3D models with your own Meshy account inside Unreal Canvas
 
 The plugin connects to Meshy's hosted MCP server (`https://mcp.meshy.ai/mcp`) and signs you in with your Meshy account through OAuth 2.1, so there is no API key to paste. Generations spend your Meshy credits.
 
-It needs Unreal Canvas 0.21.0 or later (plugin API 1) and is tested on Unreal Canvas 0.24.0. The worker uses only the Python standard library, so Canvas installs no Python packages for it.
+It needs Unreal Canvas 0.21.0 or later (plugin API 1) and is tested on Unreal Canvas 0.24.0. You'll need a Meshy account and a network connection. The worker uses only the Python standard library, so Canvas installs no Python packages for it.
 
 ## Install in Unreal Canvas
 
 1. Open **Settings → Extensions → Install → From a git repository**.
-2. Paste this repository's address, leave **Tag** empty for the latest release, and select **Install**.
-3. Under **Installed → Plugins**, find **Meshy for Unreal Canvas** and select **Allow**.
+2. Paste `https://github.com/meshy-dev/meshy-unreal-canvas-extension` into **Repository URL**.
+3. Leave **Tag** empty for the latest release, or enter a published version tag, and select **Install**.
+4. Under **Installed → Plugins**, find **Meshy for Unreal Canvas** and select **Allow**.
 
-To try an untagged copy, start the Canvas server with `--plugins-root <folder that contains this folder>`. It then lists the plugin as present from the command line, and you still select **Allow**.
+Installing from git needs a release tag. To try an untagged copy, put this folder in the plugins folder that **Settings → Extensions** names under **Plugins** (`%APPDATA%\com.epicgames.unrealcanvas\plugins` on Windows), then select **Allow**.
 
-## Sign in
+## Generate your first model
 
-The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
+1. Select **Insert → Meshy for Unreal Canvas → Meshy Text to 3D**.
+2. Write what to model in its settings (**Edit**, or the Inspector) and select **Run**.
+3. On your first run, Meshy's sign-in page opens in your browser. Sign in and approve **Meshy for Unreal Canvas**. The run carries on and puts a textured GLB on the card.
+
+## Manage your sign-in
+
+The first Meshy run opens Meshy's sign-in page in your browser. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
 
 - The session is kept for your operating-system account only: on Windows it is encrypted with DPAPI, on macOS it goes in the login Keychain, and on Linux in the Secret Service (`secret-tool`).
 - To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder. You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
