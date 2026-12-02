@@ -1,4 +1,4 @@
-import { createElement as h } from "react";
+import { createElement as h, useState } from "react";
 import {
   registerNodeKind, baseNode, pin, runWorkerJob, loadSignal,
   ParamRow, CustomSelect, CheckboxParamInput, NumericParamInput, inputStyle, useParamHelpers,
@@ -305,6 +305,87 @@ function RetextureEditor({ node, canvasId }) {
       h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })));
 }
 
+// --- Animate -----------------------------------------------------------------------------------------------------------
+// Plays actions of Meshy's animation library, in order, or a motion made from words, on a character Meshy Auto-Rig
+// made. The library is Meshy's and can differ between plans, so the settings search it through the worker: type a
+// search and press Enter, then pick a match to add it. Actions stays editable: ids, names, or "Name (id)" as added.
+const ANIMATE_DEFAULTS = { source: "library", actions: "", motion_prompt: "", duration: 4, mode: "prime" };
+const ANIMATE_SOURCES = [{ value: "library", label: "Library actions" }, { value: "motion", label: "Describe a motion" }];
+const ANIMATE_MODES = [{ value: "prime", label: "Prime (10 credits)" }, { value: "swift", label: "Swift (3 credits)" }];
+const MAX_ACTIONS = 10;
+const actionList = (text) => String(text || "").split(",").map((s) => s.trim()).filter(Boolean);
+// What an Actions entry names, as the worker reads it: an id ("1024" or "Name (1024)"), else a name.
+const actionKey = (entry) => {
+  const id = /^(\d+)$/.exec(entry) || /\((\d+)\)\s*$/.exec(entry);
+  return id ? `#${id[1]}` : entry.toLowerCase();
+};
+
+function AnimateEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...ANIMATE_DEFAULTS, ...node.params };
+  const [search, setSearch] = useState("");
+  const [library, setLibrary] = useState({ busy: false, message: "", actions: [] });
+  const chosen = actionList(p.actions);
+  const picked = new Set(chosen.map(actionKey));
+  const offered = library.actions.filter((a) => !picked.has(`#${a.id}`) && !picked.has(String(a.name).toLowerCase()));
+  const motion = p.source === "motion";
+  const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
+
+  async function find() {
+    setLibrary({ busy: true, message: "Searching Meshy's animation library…", actions: [] });
+    try {
+      const result = await runWorkerJob("meshy-canvas-animations", { params: { search: search.trim() } },
+        { canvasId, nodeId: node.id });
+      const actions = Array.isArray(result.actions) ? result.actions : [];
+      setLibrary({ busy: false, message: actions.length ? "" : "No action matches that search.", actions });
+    } catch (error) {
+      setLibrary({ busy: false, message: `Could not search the library: ${error?.message ?? error}`, actions: [] });
+    }
+  }
+
+  function add(id) {
+    const action = offered.find((a) => String(a.id) === id);  // an action already in Actions is not offered again
+    if (!action || chosen.length >= MAX_ACTIONS) return;
+    setParam("actions", [...chosen, `${action.name} (${action.id})`].join(", "));
+  }
+
+  const matches = [
+    { value: "", label: `Add one of ${offered.length} matches` },
+    ...offered.map((a) => ({ value: String(a.id), label: a.category ? `${a.name} · ${a.category}` : a.name })),
+  ];
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note("Wire a character Meshy Auto-Rig made into Character."),
+    row("Source", "source", h(CustomSelect, { value: p.source, options: ANIMATE_SOURCES, onChange: (v) => setParam("source", v) })),
+    !motion && row("Search", "search", h("input", {
+      value: search, placeholder: "dance, wave, jump… then press Enter", style: { ...inputStyle, width: "100%" },
+      onChange: (e) => setSearch(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key !== "Enter" || library.busy) return;
+        e.preventDefault();
+        find();
+      },
+    })),
+    !motion && offered.length > 0 && row("Matches", "matches",
+      h(CustomSelect, { value: "", options: matches, onChange: add })),
+    !motion && library.message && note(library.message),
+    !motion && row("Actions", "actions", h("input", {
+      value: p.actions, placeholder: "Picked actions, played in order", style: { ...inputStyle, width: "100%" },
+      onChange: (e) => setParam("actions", e.target.value),
+    })),
+    !motion && note(`${chosen.length} of ${MAX_ACTIONS} actions, 3 credits each. ` +
+      "Running it again with the same actions is free for 30 days."),
+    motion && row("Motion", "motion_prompt", h("textarea", {
+      value: p.motion_prompt, rows: 2, maxLength: 400, placeholder: "a person jumps twice and waves",
+      style: { ...inputStyle, width: "100%", resize: "vertical" }, onChange: (e) => setParam("motion_prompt", e.target.value),
+    })),
+    motion && row("Length (seconds)", "duration", h(NumericParamInput, {
+      value: p.duration, min: 2, max: 10, step: 0.5, ariaLabel: "Length in seconds",
+      onCommit: (v) => setParam("duration", v),
+    })),
+    motion && row("Mode", "mode", h(CustomSelect, { value: p.mode, options: ANIMATE_MODES, onChange: (v) => setParam("mode", v) })),
+    motion && note(`Making the motion costs ${p.mode === "swift" ? 3 : 10} credits, and playing it on the character 3 more.`));
+}
+
 const POST = [
   {
     kind: "meshyCanvas.remesh", label: "Meshy Remesh", schema: "meshy-canvas-remesh", editor: RemeshEditor,
@@ -317,6 +398,14 @@ const POST = [
     defaults: RETEXTURE_DEFAULTS,
     pins: [pin("mesh", "mesh", "input"), pin("image", "image", "input", { label: "Reference picture" }), pin("output", "mesh", "output")],
     description: "Give a mesh a new texture from a prompt or a reference picture, with your Meshy account.",
+  },
+  {
+    kind: "meshyCanvas.animate", label: "Meshy Animate", schema: "meshy-canvas-animate", editor: AnimateEditor,
+    defaults: ANIMATE_DEFAULTS,
+    pins: [pin("mesh", "mesh", "input", { label: "Character" }), pin("output", "mesh", "output")],
+    description: "Make a character Meshy Auto-Rig made move, as one animated GLB: up to 10 actions of Meshy's " +
+      "animation library played in order (3 credits each), or a motion described in words, 2 to 10 seconds " +
+      "(10 credits, or 3 with Swift, plus 3 to play it).",
   },
 ];
 

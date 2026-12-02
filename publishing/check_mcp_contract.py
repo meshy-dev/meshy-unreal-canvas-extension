@@ -42,11 +42,12 @@ READS = {
     "get_task": ["status", "progress", "error", "image_urls", "texturable", "formats"],
     "download_model": ["url"],
     "get_balance": ["balance"],
+    "list_animations": ["animations"],
 }
 # Tools the worker calls outside the cards' option matrix: the Account Status card's balance.
 CALLED_ELSEWHERE = {"get_balance"}
 CREATES = ("image_to_3d", "multi_image_to_3d", "text_to_3d_preview", "text_to_3d_refine", "text_to_image",
-           "image_to_image", "texture_model", "remesh_model", "rig_model")
+           "image_to_image", "texture_model", "remesh_model", "rig_model", "animate_model", "text_to_motion")
 for _tool in CREATES:
     READS[_tool] = ["task_id"]
 
@@ -56,11 +57,19 @@ CARD_OPTIONS = [
     ("TOPOLOGY", "meshy-canvas-text", "topology"),
     ("POSES", "meshy-canvas-text", "pose_mode"),
     ("TEXT_DETAILS", "meshy-canvas-text", "geometry_resolution"),
+    ("ANIMATE_SOURCES", "meshy-canvas-animate", "source"),
+    ("ANIMATE_MODES", "meshy-canvas-animate", "mode"),
     ("MULTI_MODELS", "meshy-canvas-multiview", "ai_model"),
     ("TEXTURE_MODELS", "meshy-canvas-retexture", "ai_model"),
     ("RESOLUTIONS", "meshy-canvas-retexture", "texture_resolution"),
 ]
 
+
+# Values a card takes in a free text field, tried besides its defaults: library actions as ids, names and "Name (id)".
+EXTRA_VALUES = {("meshy-canvas-animate", "actions"): ["Dance (1), 2", "Dance", "1, 1", "Not In The Library"]}
+# Option sets that change two settings at once, which the one-setting-at-a-time matrix never reaches.
+COMBOS = {"meshy-canvas-animate": [{"source": "motion", "motion_prompt": "a person waves", "mode": "swift",
+                                    "duration": 2.5}, {"source": "motion", "motion_prompt": "a person waves"}]}
 
 # --- a minimal JSON Schema check, for the subset tools/list uses ------------------------------------------------------
 
@@ -129,13 +138,19 @@ class Recorder:
         if name == "create_upload":
             return {"upload_id": "up", "upload_url": "https://uploads.example/x", "upload_method": "PUT",
                     "upload_headers": {}}
+        if name == "list_animations":
+            return {"animations": [{"action_id": 1, "name": "Dance", "category": "Dancing", "rig_type": "biped"},
+                                   {"action_id": 2, "name": "Wave", "category": "Greeting", "rig_type": "biped"},
+                                   {"action_id": 3, "name": "Trot", "category": "Walking", "rig_type": "quadruped"}],
+                    "total": 3}
         if name == "get_task":
             return {"task_id": arguments["task_id"], "status": "SUCCEEDED", "progress": 100, "formats": ["glb"],
+                    "task_type": "rigging" if arguments["task_id"] == "task-rigged" else "image-to-3d",
                     "texturable": self.texturable, "image_urls": ["https://assets.meshy.ai/x.png"]}
         if name == "download_model":
             return {"url": f"https://assets.meshy.ai/{arguments['task_id']}/model.glb"}
         if name == "get_balance":
-            return {"balance": 1}
+            return {"balance": 1000}
         return {"task_id": f"task-{name}-{len(self.calls)}", "task_type": name, "status": "CREATED"}
 
 
@@ -229,10 +244,12 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
         png, png2 = root / "front.png", root / "back.png"
         png.write_bytes(b"\x89PNG front")
         png2.write_bytes(b"\x89PNG back")
-        known, foreign = root / "known.glb", root / "foreign.glb"
+        known, foreign, rigged = root / "known.glb", root / "foreign.glb", root / "rigged.glb"
         known.write_bytes(_glb(b"known"))
         foreign.write_bytes(_glb(b"foreign"))
+        rigged.write_bytes(_glb(b"rigged"))
         meshy_worker.remember(known, "task-known")
+        meshy_worker.remember(rigged, "task-rigged")
         inputs_for = {
             "image": [{"image": str(png)}],
             "multiview": [{"view1": str(png), "view2": str(png2)}],
@@ -241,6 +258,8 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
             "remesh": [{"mesh": str(known)}],
             "retexture": [{"mesh": str(known), "image": ""}, {"mesh": str(foreign), "image": str(png)}],
             "rig": [{"mesh": str(known)}],
+            "animate": [{"mesh": str(rigged)}, {"mesh": str(known)}],
+            "animations": [{}],
         }
         prompts = {"prompt": "a small wooden chair"}
         run = 0
@@ -249,7 +268,10 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
                 continue  # login and status make no create calls the cards choose
             schema = json.loads((ROOT / "schemas" / "services" / f"{service_id}.json").read_text(encoding="utf-8"))
             extra = {key: values for (service, key), values in cards.items() if service == service_id}
-            for params in _variants(schema.get("params", []), extra):
+            extra.update({key: values for (service, key), values in EXTRA_VALUES.items() if service == service_id})
+            variants = _variants(schema.get("params", []), extra)
+            variants += [{**variants[0], **combo} for combo in COMBOS.get(service_id, [])]
+            for params in variants:
                 params = {**prompts, **params}
                 for inputs in inputs_for[kind]:
                     for texturable in texturable_variants if kind == "retexture" else (False,):

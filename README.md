@@ -4,22 +4,29 @@ Generate pictures and 3D models with your own Meshy account inside Unreal Canvas
 
 The plugin connects to Meshy's hosted MCP server (`https://mcp.meshy.ai/mcp`) and signs you in with your Meshy account through OAuth 2.1, so there is no API key to paste. Generations spend your Meshy credits.
 
-It targets Unreal Canvas 0.21.0 (plugin API 1). The worker uses only the Python standard library, so Canvas installs no Python packages for it.
+It needs Unreal Canvas 0.21.0 or later (plugin API 1) and is tested on Unreal Canvas 0.24.0. You'll need a Meshy account, a network connection, and Git: Canvas downloads the plugin with your own Git. The worker uses only the Python standard library, so Canvas installs no Python packages for it.
 
 ## Install in Unreal Canvas
 
 1. Open **Settings → Extensions → Install → From a git repository**.
-2. Paste this repository's address, leave **Tag** empty for the latest release, and select **Install**.
-3. Under **Installed → Plugins**, find **Meshy for Unreal Canvas** and select **Allow**.
+2. Paste `https://github.com/meshy-dev/meshy-unreal-canvas-extension` into **Repository URL**.
+3. Leave **Release tag** empty for the newest release, or enter a version tag such as `v0.1.0`, and select **Install**.
+4. Under **Installed → Plugins**, find **Meshy for Unreal Canvas** and select **Allow**.
 
-To try an untagged copy, start the Canvas server with `--plugins-root <folder that contains this folder>`. It then lists the plugin as present from the command line, and you still select **Allow**.
+Installing from git needs a release tag. To try an untagged copy, put this folder in the plugins folder that **Settings → Extensions** names under **Plugins** (`%APPDATA%\com.epicgames.unrealcanvas\plugins` on Windows), then select **Allow**.
 
-## Sign in
+## Generate your first model
 
-The first Meshy run opens Meshy's sign-in page in your browser. Sign in and approve **Meshy for Unreal Canvas**, and the run carries on. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
+1. Select **Insert → Meshy for Unreal Canvas → Meshy Text to 3D**.
+2. Write what to model in its settings (**Edit**, or the Inspector) and select **Run**.
+3. On your first run, Meshy's sign-in page opens in your browser. Sign in and approve **Meshy for Unreal Canvas**. The run carries on and puts a textured GLB on the card.
+
+## Manage your sign-in
+
+The first Meshy run opens Meshy's sign-in page in your browser. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
 
 - The session is kept for your operating-system account only: on Windows it is encrypted with DPAPI, on macOS it goes in the login Keychain, and on Linux in the Secret Service (`secret-tool`).
-- To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder. You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
+- To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder (the folder button on its row in **Settings → Extensions** opens it). You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
 - For automation, a Meshy API key in the `MESHY_API_KEY` environment variable replaces the sign-in. It is read from the environment only and never saved.
 
 ## Generate
@@ -29,8 +36,9 @@ The first Meshy run opens Meshy's sign-in page in your browser. Sign in and appr
 - **Text to 3D.** Place **Insert → Meshy for Unreal Canvas → Meshy Text to 3D**, write the prompt in its settings (**Edit**, or the Inspector), and select **Run**. In a graph, you can wire text into its prompt pin instead. With **Texture** on, Meshy makes a preview and then textures it, and you pay for both steps. With **Texture** off, you get the untextured preview. It is a card of its own because Canvas 0.21's Mesh card always hands a plugin's model a picture.
 - **Multi-view to 3D.** In a Graph, add **Meshy Multi-View to 3D** (right-click → search "Meshy"), wire two to four pictures of the same object from different sides into **Front**, **View 2**, **View 3** and **View 4**, and run it. It needs a Graph because a card on a canvas has no pins.
 - **Remesh.** In a Graph, wire a model this plugin made into **Meshy Remesh**, and choose triangles or quads and a face count. Its texture is kept.
-- **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
+- **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference picture**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
 - **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
+- **Animate.** In a Graph, wire a character **Meshy Auto-Rig** made into **Meshy Animate**. Under **Library actions**, type a search such as *dance* in **Search** and press Enter, then pick matches to add them: up to 10 actions, played in order, 3 credits each. **Actions** stays editable, so you can also type an action's name or id. Under **Describe a motion**, write the movement (up to 400 characters), its length (2 to 10 seconds) and the mode: Prime costs 10 credits and Swift 3, plus 3 to play it on the character. The result is one GLB: each library action is an animation clip of its own, in the order listed, and a described motion is one clip. Running it again with the same library actions is free for 30 days.
 
 Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
 
@@ -40,11 +48,11 @@ Each run downloads the model as GLB, and the download counts toward your monthly
 manifest.json                 plugin manifest (Canvas plugin API 1)
 schemas/                      provider, models and the services Canvas lists
 worker-specs/                 the Python worker Canvas runs for those services
-scripts/meshy_worker.py       job handlers: imagegen, image, multiview, text, rig, remesh, retexture, login, status
+scripts/meshy_worker.py       job handlers: imagegen, image, multiview, text, rig, animate, animations, remesh, retexture, login, status
 scripts/meshy_mcp.py          stateless MCP client for the hosted server
 scripts/meshy_auth.py         OAuth 2.1 sign-in, refresh and sign-out
 scripts/meshy_store.py        the OS-protected session store
-dist/index.js                 Text to 3D, Multi-View, Remesh, Retexture, Sign In and Status cards
+dist/index.js                 Text to 3D, Multi-View, Remesh, Retexture, Animate, Sign In and Status cards
 tests/                        offline tests (python -m unittest discover -s tests)
 tests/fixtures/               a saved copy of the hosted server's tools/list
 publishing/                   the contract check and the version check that CI runs

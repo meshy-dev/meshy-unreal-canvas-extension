@@ -13,7 +13,9 @@
     "meshy-canvas-status": "status",
     "meshy-canvas-imagegen": "imagegen",
     "meshy-canvas-remesh": "remesh",
-    "meshy-canvas-retexture": "retexture"
+    "meshy-canvas-retexture": "retexture",
+    "meshy-canvas-animate": "animate",
+    "meshy-canvas-animations": "animations"
   },
   "readyTimeoutSecs": 60,
   "stallTimeoutSecs": 900

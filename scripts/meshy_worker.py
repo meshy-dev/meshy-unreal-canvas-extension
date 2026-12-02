@@ -3,14 +3,16 @@
 Jobs (the worker spec maps each service schema to one): ``image`` (image to 3D from one picture), ``multiview``
 (two to four views of one object),
 ``text`` (text to 3D: a preview, then a texture when asked), ``imagegen`` (text to image, or image to image with a
-reference picture), ``rig`` (auto-rig a character this extension made), ``remesh``, ``retexture``, ``login`` and
-``status``. A job's fields are what its schema's ``transport.inputs`` rendered, plus ``out_dir``.
+reference picture), ``rig`` (auto-rig a character this extension made), ``animate`` (play library actions or a motion
+made from words on a rigged character), ``animations`` (search the animation library, for the Animate card's
+settings), ``remesh``, ``retexture``, ``login`` and ``status``. A job's fields are what its schema's ``transport.inputs`` rendered, plus ``out_dir``.
 Stdlib only; ``_worker_host`` comes from Unreal Canvas on PYTHONPATH.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import struct
 import time
 import uuid
@@ -59,6 +61,12 @@ def _flag(value, default: bool) -> bool:
 
 
 MAX_PROMPT = 800
+MAX_MOTION_PROMPT = 400
+MAX_ACTIONS = 10
+# The credits the animation tools' descriptions state (get_balance does not list them): a motion by mode, and each
+# action animate_model plays, a motion counting as one.
+MOTION_CREDITS = {"prime": 10, "swift": 3}
+ACTION_CREDITS = 3
 SMART_MAX_FACES = {"meshy-t2": 15000, "meshy-t2.5": 30000}
 TEXTURE_RESOLUTIONS = {"meshy-7": ("2k", "4k", "8k"), "meshy-6": ("2k", "4k"), "meshy-6-lite": ("2k",),
                        "meshy-n1": ("2k",)}
@@ -126,6 +134,31 @@ def _paths(value) -> list[Path]:
     items = value if isinstance(value, list) else [value]
     # An input nothing feeds renders empty (or, on some hosts, as its own template): neither is a file.
     return [Path(item) for item in items if isinstance(item, str) and item.strip() and "{{" not in item]
+
+
+def _actions(value) -> list[str | int]:
+    """The Animate card's actions: comma-separated library action ids, names, or "Name (id)" as Find adds them."""
+    if isinstance(value, list):
+        value = ",".join(str(item) for item in value)
+    actions = []
+    for token in (part.strip() for part in _text(value).split(",")):
+        if not token:
+            continue
+        named = re.fullmatch(r".*\((\d+)\)", token)
+        actions.append(int(token) if token.isdigit() else int(named.group(1)) if named else token)
+    if len(actions) > MAX_ACTIONS:
+        raise ValueError(f"Meshy plays at most {MAX_ACTIONS} actions in one clip; this has {len(actions)}")
+    return actions
+
+
+def _duration(value) -> float:
+    try:
+        seconds = float(value) if value not in (None, "") else 4.0
+    except (TypeError, ValueError):
+        raise ValueError("Set the motion's length in seconds, 2 to 10") from None
+    if not 2 <= seconds <= 10 or not (seconds * 2).is_integer():
+        raise ValueError("A motion lasts 2 to 10 seconds, in steps of half a second")
+    return seconds
 
 
 def fingerprint(path: Path) -> str:
@@ -458,7 +491,80 @@ class Jobs:
         animation = _text(job.get("animation"))
         self.tick("Downloading the rigged character", 0.96)
         glb = self.download(task, "meshy-rig.glb", animation if animation in ("walking", "running") else None)
+        remember(glb, rig)  # Meshy Animate names the rig, whichever of its files it is given
         return {"glb_path": str(glb), "task_id": rig}
+
+    def animations(self) -> dict:
+        """The animation library's actions that match a search, for characters Auto-Rig makes (biped). Free."""
+        search = _text(self.job.get("search"))
+        found = self.client.call("list_animations", {"search": search, "limit": 200} if search else {"limit": 200})
+        actions = [{"id": a["action_id"], "name": _text(a.get("name")), "category": _text(a.get("category"))}
+                   for a in found.get("animations") or []
+                   if isinstance(a.get("action_id"), int) and a.get("rig_type", "biped") == "biped"]
+        return {"actions": actions, "text": f"{len(actions)} actions"}
+
+    def _action_ids(self, actions: list[str | int]) -> list[int]:
+        """Action ids for animate_model: a name is looked up in the library, by its whole name."""
+        ids = []
+        for action in actions:
+            if isinstance(action, str):
+                found = self.client.call("list_animations", {"search": action, "limit": 200})
+                match = next((a["action_id"] for a in found.get("animations") or []
+                              if _text(a.get("name")).lower() == action.lower() and a.get("rig_type", "biped") == "biped"),
+                             None)
+                if match is None:
+                    raise ValueError(f"Meshy's animation library has no action called {action!r}: pick one with Find")
+                action = match
+            ids.append(action)
+        if len(set(ids)) != len(ids):
+            raise ValueError("An action is listed twice: Meshy plays each one once per clip")
+        return ids
+
+    def animate(self) -> dict:
+        """Play actions of Meshy's animation library, in order, or a motion made from words, on a rigged character
+        Auto-Rig made, as one clip."""
+        job = self.job
+        meshes = _paths(job.get("mesh"))
+        if not meshes or not meshes[0].is_file():
+            raise ValueError("Connect a rigged character")
+        rig = task_for(meshes[0])
+        if not rig:
+            raise ValueError("Meshy Animate takes a character Meshy Auto-Rig made on this computer")
+        motion = _text(job.get("source")) == "motion"
+        if motion:
+            prompt = _text(job.get("motion_prompt"))
+            if not prompt:
+                raise ValueError("Describe the motion, such as: a person jumps twice and waves")
+            if len(prompt) > MAX_MOTION_PROMPT:
+                raise ValueError(f"Meshy takes a motion prompt of up to {MAX_MOTION_PROMPT} characters; "
+                                 f"this one has {len(prompt)}")
+            duration = _duration(job.get("duration"))
+            mode = "swift" if _text(job.get("mode")) == "swift" else "prime"
+        else:
+            actions = _actions(job.get("actions"))
+            if not actions:
+                raise ValueError("Add at least one action (search the library in the settings), or describe a motion")
+        if self.client.call("get_task", {"task_id": rig}).get("task_type") != "rigging":
+            raise ValueError("Meshy Animate takes the character Meshy Auto-Rig made: wire Auto-Rig's result")
+        if motion:
+            # Two charges: check the balance covers both, so a motion is never paid for without its clip.
+            need = MOTION_CREDITS[mode] + ACTION_CREDITS
+            balance = self.client.call("get_balance", {}).get("balance")
+            if isinstance(balance, int) and balance < need:
+                raise ValueError(f"A {mode} motion played on the character costs {need} credits "
+                                 f"({MOTION_CREDITS[mode]} + {ACTION_CREDITS}); the Meshy balance is {balance}")
+            self.tick("Starting Meshy text to motion", 0.02)
+            made = self.create("text_to_motion", {"prompt": prompt, "duration": duration, "mode": mode})
+            self.wait(made, "Motion", 0.03, 0.5)
+            arguments, start = {"task_id": rig, "motion_task_id": made}, 0.5
+        else:
+            arguments, start = {"task_id": rig, "action_ids": self._action_ids(actions)}, 0.02
+        self.tick("Starting Meshy animation", start)
+        clip = self.create("animate_model", arguments, repeatable=not motion)
+        task = self.wait(clip, "Animation", start + 0.02, 0.95)
+        self.tick("Downloading the animation", 0.96)
+        glb = self.download(task, "meshy-animation.glb")
+        return {"glb_path": str(glb), "task_id": clip}
 
     def imagegen(self) -> dict:
         """Text to image, or image to image when the Image card has a reference picture connected."""
@@ -578,5 +684,5 @@ def handle(kind: str):
 if __name__ == "__main__":
     from _worker_host import serve
 
-    serve("MESHYCANVAS", {kind: handle(kind) for kind in ("image", "multiview", "text", "imagegen", "rig", "remesh", "retexture",
-                                                    "login", "status")})
+    serve("MESHYCANVAS", {kind: handle(kind) for kind in ("image", "multiview", "text", "imagegen", "rig", "animate",
+                                                    "animations", "remesh", "retexture", "login", "status")})
