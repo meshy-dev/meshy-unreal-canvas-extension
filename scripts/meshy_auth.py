@@ -26,7 +26,7 @@ from urllib.request import Request, urlopen
 
 import meshy_store
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 USER_AGENT = f"meshy-unreal-canvas/{VERSION}"
 RESOURCE = os.environ.get("MESHY_MCP_URL", "https://mcp.meshy.ai/mcp")
 CALLBACK_PATH = "/callback"

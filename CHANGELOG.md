@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - Unreleased
+
+### Changed
+
+- Sign-in uses the client Meshy registered for this plugin instead of registering a new one on each
+  install, so Meshy's consent page and your authorized apps show it as Meshy for Unreal Canvas. If you
+  signed in with 0.1.0, you stay signed in; your next sign-in uses the registered client.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
