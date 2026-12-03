@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -589,6 +590,28 @@ class AuthTests(unittest.TestCase):
         with mock.patch.object(meshy_auth, "access_token", side_effect=timed_out):
             with self.assertRaisesRegex(meshy_auth.SignInTimedOut, "run this card again"):
                 meshy_worker.handle("login")(FakeJob({}))
+
+    def test_sign_in_uses_the_registered_client(self):
+        server = {"resource": "https://mcp.example/mcp", "issuer": "https://auth.example",
+                  "authorization_endpoint": "https://auth.example/authorize",
+                  "token_endpoint": "https://auth.example/token", "revocation_endpoint": None}
+        opened = []
+
+        class Stop(Exception):
+            pass
+
+        def tick(message):
+            if opened:
+                raise Stop  # the user would approve in the browser now; the test stops here
+
+        with mock.patch.object(meshy_auth, "discover", return_value=server), \
+                mock.patch.object(meshy_auth, "http", side_effect=AssertionError("no registration")):
+            with self.assertRaises(Stop):
+                meshy_auth.sign_in(tick, open_browser=lambda url: opened.append(url) or True)
+        query = parse_qs(urlsplit(opened[0]).query)
+        self.assertEqual(query["client_id"], ["meshy-unreal-canvas"])
+        self.assertRegex(query["redirect_uri"][0], r"^http://127\.0\.0\.1:\d+/callback$")
+        self.assertEqual(query["resource"], ["https://mcp.example/mcp"])
 
     @unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows only")
     def test_dpapi_round_trip(self):
