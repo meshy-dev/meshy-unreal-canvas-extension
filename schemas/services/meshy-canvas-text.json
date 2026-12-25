@@ -20,20 +20,12 @@
           "label": "Meshy latest"
         },
         {
+          "value": "meshy-7.5",
+          "label": "Meshy 7.5"
+        },
+        {
           "value": "meshy-7.1",
           "label": "Meshy 7.1"
-        },
-        {
-          "value": "meshy-7",
-          "label": "Meshy 7"
-        },
-        {
-          "value": "meshy-6",
-          "label": "Meshy 6"
-        },
-        {
-          "value": "meshy-6-lite",
-          "label": "Meshy 6 Lite (draft)"
         },
         {
           "value": "meshy-t2.5",
@@ -76,7 +68,7 @@
         },
         {
           "value": "2k",
-          "label": "2K, finer (Meshy 7, paid plans, more credits)"
+          "label": "2K, finer (Meshy 7.5 or 7.1, paid plans, more credits)"
         }
       ]
     },
@@ -92,14 +84,14 @@
         },
         {
           "value": "quad",
-          "label": "Quads (remeshes)"
+          "label": "Quads"
         }
       ]
     },
     {
       "type": "number",
       "key": "target_polycount",
-      "label": "Face count (0 = model default; otherwise remeshes)",
+      "label": "Face count (0 = model default)",
       "min": 0,
       "max": 300000,
       "step": 1000,

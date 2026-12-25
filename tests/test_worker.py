@@ -37,18 +37,31 @@ class FakeJob(dict):
         pass
 
 
+PRICES = {"text_to_3d_preview": 20, "text_to_3d_refine": 10, "image_to_3d": 30, "image_to_3d_untextured": 20,
+          "text_to_image": 9, "image_to_image": 12,
+          "texture": {"meshy-7": {"2k": 10, "4k": 10, "8k": 15}, "meshy-n1": {"2k": 10}},
+          "geometry": {"latest": 20, "meshy-7.5": 20, "meshy-7.1": 20, "meshy-t2.5": 5, "meshy-t2": 5},
+          "geometry_resolution": {"2k": 5, "4k": 5}}
+OTHER_PRICES = {"remesh_model": 5, "rig_model": 5, "animate_model": 3, "text_to_motion": {"prime": 10, "swift": 3}}
+FREE = {"plan": "free", "unlimited": False, "period_left": 7, "period_limit": 7, "extra_left": 0}
+UNAVAILABLE = "the Meshy service is temporarily unavailable; try again shortly"
+SPENT = " No model was created; trying again needs a new request_id."
+FREED = " No model was created, and this request_id may be sent again."
+
+
 class FakeClient:
     """Answers tool calls from a script: create tools return a task id, get_task walks through states."""
 
-    def __init__(self, states=None, balance=1000):
+    def __init__(self, states=None, balance=1000, downloads=None):
         self.calls = []
+        self.downloads = downloads
         self.states = states or {}
         self.balance = balance
 
     def call(self, name, arguments):
         self.calls.append((name, dict(arguments)))
         if name == "create_upload":
-            return {"upload_id": f"up-{len(self.calls)}", "purpose": "image", "upload_url": "https://uploads.example/x",
+            return {"upload_id": f"up-{self.names().count('create_upload')}", "purpose": "image", "upload_url": "https://uploads.example/x",
                     "upload_method": "PUT", "upload_headers": {"Content-Type": "image/png"},
                     "upload_expires_at": 0, "expires_at": 0}
         if name == "get_task":
@@ -57,7 +70,8 @@ class FakeClient:
             return {"task_id": arguments["task_id"], "status": status, "progress": progress, "error": "too dark",
                     "task_type": {"task-rig_model": "rigging"}.get(arguments["task_id"], "image-to-3d")}
         if name == "get_balance":
-            return {"balance": self.balance, "prices": {}}
+            return {"balance": self.balance, "prices": PRICES, "other_prices": OTHER_PRICES,
+                    **({"downloads": self.downloads} if self.downloads else {})}
         if name == "list_animations":
             return {"animations": [{"action_id": 1, "name": "Dance", "category": "Dancing", "rig_type": "biped"},
                                    {"action_id": 2, "name": "Wave", "category": "Greeting", "rig_type": "biped"},
@@ -84,7 +98,7 @@ class FakeResponse(io.BytesIO):
         return False
 
 
-class WorkerTests(unittest.TestCase):
+class WorkerCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -116,12 +130,20 @@ class WorkerTests(unittest.TestCase):
         result = getattr(meshy_worker.Jobs(job, client, sleep=lambda s: None, opener=self.opener), kind)()
         return job, client, result
 
+    def rigged(self):
+        _, _, made = self.run_job("image", {"image": str(self.image), "pose_mode": "t-pose"})
+        _, _, rig = self.run_job("rig", {"mesh": made["glb_path"], "animation": "walking"})
+        return rig["glb_path"]
+
+
+class WorkerTests(WorkerCase):
     def test_image_uploads_creates_polls_and_downloads(self):
         job, client, result = self.run_job("image", {
             "image": str(self.image), "images": "", "ai_model": "meshy-t2.5", "topology": "triangle",
             "should_texture": True, "enable_pbr": False, "target_polycount": 0, "pose_mode": "none",
             "texture_model": "", "texture_prompt": ""})
-        self.assertEqual(client.names(), ["create_upload", "image_to_3d", "get_task", "get_task", "download_model"])
+        self.assertEqual(client.names(), ["get_balance", "create_upload", "image_to_3d", "get_task", "get_task",
+                                          "download_model"])
         args = client.args("image_to_3d")
         self.assertEqual(args["image_upload_id"], "up-1")
         self.assertEqual(args["ai_model"], "meshy-t2.5")
@@ -197,7 +219,7 @@ class WorkerTests(unittest.TestCase):
             ids.setdefault("text", set()).add(client.args("text_to_3d_preview")["request_id"])
         self.assertEqual((len(ids["remesh"]), len(ids["rig"]), len(ids["text"])), (1, 1, 2))
 
-    def test_geometry_detail_is_meshy_7s(self):
+    def test_geometry_detail_needs_a_model_that_makes_it(self):
         _, client, _ = self.run_job("image", {"image": str(self.image), "ai_model": "meshy-7.1",
                                               "geometry_resolution": "4k"})
         self.assertEqual(client.args("image_to_3d")["geometry_resolution"], "4k")
@@ -206,8 +228,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(client.args("text_to_3d_preview")["geometry_resolution"], "2k")
         _, client, _ = self.run_job("image", {"image": str(self.image), "geometry_resolution": "standard"})
         self.assertNotIn("geometry_resolution", client.args("image_to_3d"))
-        for fields, message in (({"ai_model": "meshy-6", "geometry_resolution": "2k"}, "Meshy 7's"),
-                                ({"ai_model": "meshy-7", "geometry_resolution": "4k"}, "needs Meshy 7.1")):
+        for model in ("latest", "meshy-7.5"):
+            _, client, _ = self.run_job("image", {"image": str(self.image), "ai_model": model,
+                                                  "geometry_resolution": "4k"})
+            self.assertEqual(client.args("image_to_3d")["geometry_resolution"], "4k")
+            self.assertNotIn("should_remesh", client.args("image_to_3d"))
+        for fields, message in (({"ai_model": "meshy-t2", "geometry_resolution": "2k"}, "needs Meshy latest, 7.5 or 7.1"),
+                                ({"geometry_resolution": "2k", "topology": "quad"}, "remesh away the 2K detail"),
+                                ({"geometry_resolution": "4k", "target_polycount": 8000}, "remesh away the 4K detail")):
             client = FakeClient()
             with self.assertRaisesRegex(ValueError, message):
                 self.run_job("image", {"image": str(self.image), **fields}, client)
@@ -247,23 +275,24 @@ class WorkerTests(unittest.TestCase):
         _, client, _ = self.run_job("rig", rig)
         self.assertEqual(client.args("rig_model")["request_id"], take1)
 
-    def test_a_refused_download_names_the_plan_only_when_get_task_lists_no_formats(self):
-        def refusing(formats):
-            client = FakeClient()
-            original = client.call
+    def test_a_refused_download_says_where_the_model_is(self):
+        client = FakeClient()
+        original = client.call
 
-            def call(name, arguments):
-                if name == "download_model":
-                    raise meshy_worker.ToolError("download_model: refused")
-                result = original(name, arguments)
-                return {**result, "formats": formats} if name == "get_task" and formats else result
-            client.call = call
-            return client
-
-        with self.assertRaisesRegex(RuntimeError, "refused \\(your Meshy plan cannot download this model\\)"):
-            self.run_job("image", {"image": str(self.image)}, refusing(None))
-        with self.assertRaisesRegex(RuntimeError, "refused$"):
-            self.run_job("image", {"image": str(self.image)}, refusing(["glb", "fbx"]))
+        def call(name, arguments):
+            if name == "download_model":
+                raise meshy_worker.ToolError("download_model: Please upgrade plan to download models")
+            return original(name, arguments)
+        client.call = call
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_job("image", {"image": str(self.image)}, client)
+        for part in ("Please upgrade plan to download models. It is kept in your Meshy account",
+                     "https://www.meshy.ai/workspace?select_task=task-image_to_3d ", "https://www.meshy.ai/pricing "):
+            self.assertIn(part, str(caught.exception))
+        # After an upgrade the same card downloads the model it already paid for.
+        _, client, result = self.run_job("image", {"image": str(self.image)})
+        self.assertEqual(client.names(), ["get_task", "get_task", "download_model"])
+        self.assertEqual(result["task_id"], "task-image_to_3d")
 
     def test_a_network_outage_after_creating_does_not_lose_the_task(self):
         client = FakeClient()
@@ -286,24 +315,57 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(Path(result["glb_path"]).is_file())
         self.assertIn("Reconnecting to Meshy", [stage for _, stage in job.ticks])
 
-    def test_retexture_respects_each_texture_models_resolutions(self):
-        with self.assertRaisesRegex(ValueError, "makes 2K textures only"):
-            self.run_job("retexture", {"mesh": str(self.image), "texture_prompt": "moss", "ai_model": "meshy-6-lite",
-                                       "texture_resolution": "4k"})
-        with self.assertRaisesRegex(ValueError, "2K, 4K textures only"):
-            self.run_job("retexture", {"mesh": str(self.image), "texture_prompt": "moss", "ai_model": "meshy-6",
-                                       "texture_resolution": "8k"})
+    def test_a_saved_model_meshy_no_longer_offers_is_refused_before_uploading(self):
+        back = self.root / "back.png"
+        back.write_bytes(b"\x89PNG back")
+        image, views = {"image": str(self.image)}, {"view1": str(self.image), "view2": str(back)}
+        for kind, fields, message in (
+                ("image", {**image, "ai_model": "meshy-7"}, "model is set to Meshy 7, .* Meshy latest, Meshy 7.5"),
+                ("image", {**image, "ai_model": "meshy-6"}, "model is set to Meshy 6, .* Meshy latest"),
+                ("image", {**image, "texture_model": "meshy-6-lite"}, "texture model is set to Meshy 6 Lite, .* Meshy 7 "),
+                ("text", {"prompt": "chair", "ai_model": "meshy-6-lite"}, "set to Meshy 6 Lite, .* Meshy 7.5"),
+                ("multiview", {**views, "ai_model": "meshy-7"}, "set to Meshy 7, .* Meshy latest or Meshy 7.5"),
+                ("retexture", {"mesh": str(self.image), "texture_prompt": "moss", "ai_model": "meshy-6"},
+                 "set to Meshy 6, .* Meshy 7 texture or Meshy N1 texture")):
+            client = FakeClient()
+            with self.assertRaisesRegex(ValueError, message):
+                self.run_job(kind, fields, client)
+            self.assertEqual(client.calls, [], fields)
+
+    def test_the_cards_offer_only_models_the_worker_takes(self):
+        services = Path(__file__).resolve().parents[1] / "schemas" / "services"
+        for service, key, models in (("image", "ai_model", meshy_worker.GEOMETRY_MODELS),
+                                     ("text", "ai_model", meshy_worker.GEOMETRY_MODELS),
+                                     ("multiview", "ai_model", meshy_worker.MULTIVIEW_MODELS),
+                                     ("retexture", "ai_model", meshy_worker.TEXTURE_MODELS),
+                                     ("image", "texture_model", {"": "", **meshy_worker.TEXTURE_MODELS}),
+                                     ("rig", "skeleton_template", dict.fromkeys(("", *meshy_worker.SKELETONS)))):
+            schema = json.loads((services / f"meshy-canvas-{service}.json").read_text(encoding="utf-8"))
+            options = next(p for p in schema["params"] if p["key"] == key)["options"]
+            self.assertLessEqual({o["value"] for o in options}, set(models), (service, key))
+
+    def test_retexture_takes_words_or_a_picture(self):
+        stray = self.root / "prop.glb"
+        stray.write_bytes(glb_bytes(b"foreign2"))
+        both = {"mesh": str(stray), "image": str(self.image), "texture_prompt": "moss"}
+        client = FakeClient()
+        with self.assertRaisesRegex(ValueError, "from words or from a picture, not both"):
+            self.run_job("retexture", both, client)
+        self.assertEqual(client.calls, [])
+        _, client, _ = self.run_job("retexture", {**both, "texture_prompt": ""})
+        self.assertEqual(client.args("texture_model")["texture_image_upload_id"], "up-2")
+        self.assertNotIn("texture_prompt", client.args("texture_model"))
 
     def test_multiview_card_sends_its_views_front_first(self):
         back = self.root / "back.webp"
         back.write_bytes(b"webp")
         _, client, result = self.run_job("multiview", {
             "view1": str(self.image), "view2": "", "view3": str(back), "view4": "{{inputs.view4}}",
-            "ai_model": "meshy-6", "should_texture": "true", "topology": "quad", "pose_mode": "t-pose"})
+            "ai_model": "meshy-7.5", "should_texture": "true", "topology": "quad", "pose_mode": "t-pose"})
         self.assertEqual([a["format"] for n, a in client.calls if n == "create_upload"], ["png", "webp"])
         args = client.args("multi_image_to_3d")
         self.assertEqual(args["image_upload_ids"], ["up-1", "up-2"])
-        self.assertEqual((args["ai_model"], args["topology"], args["pose_mode"]), ("meshy-6", "quad", "t-pose"))
+        self.assertEqual((args["ai_model"], args["topology"], args["pose_mode"]), ("meshy-7.5", "quad", "t-pose"))
         self.assertNotIn("image_upload_id", args)
         self.assertEqual(meshy_worker.task_for(Path(result["glb_path"])), "task-multi_image_to_3d")
 
@@ -370,7 +432,7 @@ class WorkerTests(unittest.TestCase):
         _, client, result = self.run_job("text", {"prompt": "a wooden chest", "should_texture": "true",
                                                   "enable_pbr": "true", "ai_model": "latest"})
         self.assertEqual([n for n in client.names() if n != "get_task"],
-                         ["text_to_3d_preview", "text_to_3d_refine", "download_model"])
+                         ["get_balance", "text_to_3d_preview", "text_to_3d_refine", "download_model"])
         refine = client.args("text_to_3d_refine")
         self.assertEqual(refine["preview_task_id"], "task-text_to_3d_preview")
         self.assertTrue(refine["enable_pbr"])
@@ -402,10 +464,18 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(client.args("download_model")["animation"], "walking")
         self.assertTrue(result["glb_path"].endswith("meshy-rig.glb"))
 
-    def rigged(self):
-        _, _, made = self.run_job("image", {"image": str(self.image), "pose_mode": "t-pose"})
-        _, _, rig = self.run_job("rig", {"mesh": made["glb_path"], "animation": "walking"})
-        return rig["glb_path"]
+    def test_rig_skeleton(self):
+        _, _, made = self.run_job("image", {"image": str(self.image)})
+        rig = {"mesh": made["glb_path"], "height_meters": "1.7"}
+        ids = []
+        for skeleton in (None, "", "{{params.skeleton_template}}", "ue5_mannequin"):
+            _, client, _ = self.run_job("rig", rig if skeleton is None else {**rig, "skeleton_template": skeleton})
+            args = client.args("rig_model")
+            self.assertEqual(args.get("skeleton_template"), "ue5_mannequin" if skeleton == "ue5_mannequin" else None)
+            ids.append(args["request_id"])
+        self.assertEqual((len(set(ids[:3])), len(set(ids))), (1, 2))  # the default repeats what a card made before
+        with self.assertRaisesRegex(ValueError, "no ue4 skeleton"):
+            self.run_job("rig", {**rig, "skeleton_template": "ue4"})
 
     def test_animate_plays_library_actions_in_order(self):
         character = self.rigged()
@@ -463,7 +533,7 @@ class WorkerTests(unittest.TestCase):
         _, client, _ = self.run_job("animate", {**motion, "mode": "swift"}, FakeClient(balance=6))  # 3 + 3
         self.assertEqual(client.args("text_to_motion")["mode"], "swift")
         _, client, _ = self.run_job("animate", {"mesh": character, "actions": "1"}, FakeClient(balance=0))
-        self.assertNotIn("get_balance", client.names())  # one charge: Meshy refuses it before spending
+        self.assertIn("animate_model", client.names())  # it may be a free repeat, so Meshy judges its credits
 
     def test_animations_lists_actions_a_humanoid_can_play(self):
         _, client, result = self.run_job("animations", {"search": "a"})
@@ -490,27 +560,344 @@ class WorkerTests(unittest.TestCase):
             self.run_job("image", {"image": str(tiff)})
 
 
+class FakeServer(FakeClient):
+    """A FakeClient that keeps request_ids as Meshy does: each names one task, or one failure, for good. ``script``
+    maps a tool to answers given before the usual one: an exception to raise, or a dict to return."""
+
+    def __init__(self, script=None, **kwargs):
+        super().__init__(**kwargs)
+        self.script = script or {}
+        self.requests: dict[str, dict | Exception] = {}  # request_id -> its answer
+        self.deleted: set[str] = set()
+        self.made = 0
+
+    def call(self, name, arguments):
+        queue = self.script.get(name)
+        if queue:
+            self.calls.append((name, dict(arguments)))
+            answer = queue.pop(0)
+            if isinstance(answer, Exception):
+                if SPENT in str(answer):
+                    self.requests[arguments["request_id"]] = answer
+                raise answer
+            return answer
+        if name == "get_task" and arguments["task_id"] in self.deleted:
+            self.calls.append((name, dict(arguments)))
+            raise meshy_mcp.ToolError("get_task: Task not found.")
+        if "request_id" not in arguments:
+            return super().call(name, arguments)
+        self.calls.append((name, dict(arguments)))
+        request = arguments["request_id"]
+        if request not in self.requests:
+            self.made += 1
+            self.requests[request] = {"task_id": f"{name}-{self.made}", "status": "CREATED"}
+        answer = self.requests[request]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def ids(self, name):
+        return [arguments["request_id"] for called, arguments in self.calls if called == name]
+
+
+class Clock:
+    """Time that passes only while the worker sleeps, or waits in get_task."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class RecoveryTests(WorkerCase):
+    """What happens to a paid task when something fails between its create and its download."""
+
+    CARDS = {"image": "image_to_3d", "text": "text_to_3d_preview", "imagegen": "text_to_image"}
+
+    def fields(self, kind):
+        return {"image": {"image": str(self.image)}, "text": {"prompt": "chair", "should_texture": False},
+                "imagegen": {"prompt": "a robot"}}[kind]
+
+    def run_on(self, server, kind, fields=None, clock=None):
+        self.runs = getattr(self, "runs", 0) + 1
+        job = FakeJob({"out_dir": str(self.root / f"out-{self.runs}"), **(fields or self.fields(kind))})
+        clock = clock or Clock()
+        original = server.call
+        if kind == "imagegen":
+            server.call = lambda n, a: {**original(n, a), "image_urls": ["https://assets.meshy.ai/x.png"]} \
+                if n == "get_task" else original(n, a)
+            self.image_bytes = b"\x89PNG\r\n\x1a\n...."
+        try:
+            jobs = meshy_worker.Jobs(job, server, sleep=clock.sleep, opener=self.opener, clock=clock)
+            return getattr(jobs, kind)()
+        finally:
+            server.call = original
+
+    def test_an_unavailable_answer_while_waiting_does_not_end_the_run(self):
+        for kind, tool in self.CARDS.items():
+            server = FakeServer({"get_task": [meshy_mcp.ToolError("get_task: " + UNAVAILABLE)] * 8 +
+                                             [meshy_mcp.NetworkError("Meshy is not answering just now (HTTP 502)")] * 8,
+                                 "download_model": [meshy_mcp.ToolError("download_model: " + UNAVAILABLE)]})
+            self.run_on(server, kind)
+            self.assertEqual(server.made, 1, kind)
+
+    def test_a_refreshed_sign_in_that_fails_for_now_does_not_end_the_run(self):
+        server = FakeServer({"get_task": [meshy_auth.TransientAuthError("try again")]})
+        self.run_on(server, "image")
+        self.assertEqual(server.made, 1)
+
+    def test_an_outage_ends_the_run_at_its_time_limit(self):
+        server, clock = FakeServer({"get_task": [meshy_mcp.NetworkError("down")] * 1000}), Clock()
+        with self.assertRaisesRegex(RuntimeError, "Run this card again to pick it up"):
+            self.run_on(server, "image", clock=clock)
+        self.assertLessEqual(clock.now, meshy_worker.TASK_TIMEOUT)
+        self.assertGreater(clock.now, meshy_worker.TASK_TIMEOUT - 60)
+
+    def test_the_next_run_picks_up_a_task_an_ended_run_left(self):
+        for kind, tool in self.CARDS.items():
+            server = FakeServer({"get_task": [RuntimeError("the run ends here")]})
+            with self.assertRaisesRegex(RuntimeError, "ends here"):
+                self.run_on(server, kind)
+            paid = len(server.ids(tool))
+            result = self.run_on(server, kind)
+            self.assertEqual((paid, len(server.ids(tool)), server.made), (1, 1, 1), kind)
+            self.assertEqual(result["task_id"], f"{tool}-1")
+            self.assertEqual(self.run_on(server, kind)["task_id"], f"{tool}-2")  # a finished run is a new take next time
+
+    def test_other_settings_or_another_picture_do_not_pick_it_up(self):
+        server = FakeServer({"get_task": [RuntimeError("the run ends here")]})
+        with self.assertRaises(RuntimeError):
+            self.run_on(server, "image")
+        other = self.root / "other.png"
+        other.write_bytes(b"\x89PNG other")
+        self.assertEqual(self.run_on(server, "image", {"image": str(other)})["task_id"], "image_to_3d-2")
+        self.assertEqual(self.run_on(server, "image", {"image": str(self.image), "ai_model": "meshy-7.5"})["task_id"],
+                         "image_to_3d-3")
+
+    def test_cards_running_at_once_with_the_same_settings_each_make_their_own(self):
+        server, results = FakeServer(), []
+        original = server.call
+
+        def call(name, arguments):
+            if name == "get_task" and not results:
+                results.append(None)
+                server.call = original
+                results[0] = self.run_on(server, "image")["task_id"]  # a second card, while the first waits
+                server.call = call
+            return original(name, arguments)
+
+        server.call = call
+        self.assertEqual((self.run_on(server, "image")["task_id"], results), ("image_to_3d-1", ["image_to_3d-2"]))
+
+    def test_a_texture_that_was_lost_does_not_pay_for_the_preview_again(self):
+        server = FakeServer({"text_to_3d_refine": [meshy_mcp.ToolError(
+            "text_to_3d_refine: Not enough Meshy credits for this generation." + FREED)]})
+        text = {"prompt": "a chest", "should_texture": True}
+        with self.assertRaisesRegex(RuntimeError, "Not enough Meshy credits for this generation.$"):
+            self.run_on(server, "text", text)
+        result = self.run_on(server, "text", text)
+        self.assertEqual(len(server.ids("text_to_3d_preview")), 1)
+        self.assertEqual(result["task_id"], "text_to_3d_refine-2")
+
+    def test_a_step_meshy_keeps_refusing_does_not_hold_on_to_an_old_preview(self):
+        refusal = "text_to_3d_refine: this preview cannot be textured." + FREED
+        server = FakeServer({"text_to_3d_refine": [meshy_mcp.ToolError(refusal)] * 2})
+        text = {"prompt": "a chest", "should_texture": True}
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "cannot be textured.$"):
+                self.run_on(server, "text", text)
+        self.run_on(server, "text", text)
+        self.assertEqual(len(server.ids("text_to_3d_preview")), 2)
+
+    def test_an_unknown_outcome_is_asked_about_again_with_the_same_request(self):
+        unknown = {"task_id": "", "status": "RESULT_UNKNOWN"}
+        for lost in (unknown, meshy_mcp.NetworkError("lost"), meshy_mcp.ToolError("image_to_3d: " + UNAVAILABLE)):
+            server = FakeServer({"image_to_3d": [lost] * meshy_worker.CREATE_TRIES})
+            with self.assertRaises(RuntimeError) as caught:
+                self.run_on(server, "image")
+            self.assertIn("has not confirmed that this started", str(caught.exception))
+            self.assertIn("at most once", str(caught.exception))
+            uploads = server.names().count("create_upload")
+            self.run_on(server, "image")
+            requests = [a for n, a in server.calls if n == "image_to_3d"]
+            self.assertEqual(len({json.dumps(a, sort_keys=True) for a in requests}), 1)  # the upload included
+            self.assertEqual((server.names().count("create_upload"), server.made), (uploads, 1))
+
+    def test_an_unanswered_request_whose_upload_expired_uploads_again(self):
+        lost = [meshy_mcp.NetworkError("lost")] * meshy_worker.CREATE_TRIES
+        expired = meshy_mcp.ToolError("image_to_3d: this upload id has expired: call create_upload and upload the file again")
+        server = FakeServer({"image_to_3d": lost + [expired]})
+        with self.assertRaises(RuntimeError):
+            self.run_on(server, "image")
+        self.run_on(server, "image")
+        self.assertEqual((server.names().count("create_upload"), server.made), (2, 1))
+
+    def test_a_task_meshy_cannot_say_it_started_is_not_waited_for_forever(self):
+        server = FakeServer({"get_task": [{"status": "RESULT_UNKNOWN", "progress": 0}] * 1000})
+        clock = Clock()
+        with self.assertRaisesRegex(RuntimeError, "cannot say whether this started. .* look for it at https"):
+            self.run_on(server, "image", clock=clock)
+        self.assertLess(clock.now, 2 * meshy_worker.UNKNOWN_PATIENCE)
+        server.script = {}
+        self.assertEqual(self.run_on(server, "image")["task_id"], "image_to_3d-2")
+
+    def test_a_generation_whose_create_failed_gets_a_new_request(self):
+        server = FakeServer({"image_to_3d": [meshy_mcp.ToolError("image_to_3d: " + UNAVAILABLE + SPENT)]})
+        self.run_on(server, "image")
+        self.assertEqual((len(set(server.ids("image_to_3d"))), server.names().count("create_upload")), (2, 1))
+
+    def test_a_generation_deleted_on_the_website_is_made_anew(self):
+        server = FakeServer({"get_task": [RuntimeError("the run ends here")]})
+        with self.assertRaises(RuntimeError):
+            self.run_on(server, "image")
+        server.deleted.add("image_to_3d-1")
+        self.assertEqual(self.run_on(server, "image")["task_id"], "image_to_3d-2")
+
+    def repeatable(self):
+        """Each repeatable step: its card, its settings and its tool."""
+        character = self.rigged()
+        _, _, made = self.run_job("image", {"image": str(self.image)})
+        return (("remesh", {"mesh": made["glb_path"], "topology": "quad", "target_polycount": 8000}, "remesh_model"),
+                ("rig", {"mesh": made["glb_path"], "height_meters": "1.6"}, "rig_model"),
+                ("animate", {"mesh": character, "actions": "1"}, "animate_model"))
+
+    def test_a_repeatable_step_whose_create_failed_gets_a_new_request(self):
+        for kind, fields, tool in self.repeatable():
+            broken = meshy_mcp.ToolError(f"{tool}: " + UNAVAILABLE + SPENT)
+            server = FakeServer({tool: [broken, broken]})
+            with self.assertRaisesRegex(RuntimeError, "Nothing was made: run this card again"):
+                self.run_on(server, kind, fields)
+            result = self.run_on(server, kind, fields)
+            self.assertEqual(result["task_id"], f"{tool}-1")
+            self.assertEqual(len(set(server.ids(tool))), 3, kind)
+            self.run_on(server, kind, fields)
+            self.assertEqual(len(set(server.ids(tool))), 3, kind)  # and then repeats the one that worked
+
+    def test_a_repeatable_step_keeps_its_request_through_any_other_refusal(self):
+        for kind, fields, tool in self.repeatable():
+            server = FakeServer({tool: [meshy_mcp.ToolError(f"{tool}: Too many tasks are queued." + FREED)]})
+            with self.assertRaisesRegex(RuntimeError, "^Too many tasks are queued.$"):
+                self.run_on(server, kind, fields)
+            self.run_on(server, kind, fields)
+            self.assertEqual(len(set(server.ids(tool))), 1, kind)
+
+    def test_a_repeatable_step_whose_result_was_deleted_is_made_anew(self):
+        for kind, fields, tool in self.repeatable():
+            server = FakeServer()
+            first = self.run_on(server, kind, fields)
+            self.assertEqual(self.run_on(server, kind, fields)["task_id"], first["task_id"])
+            server.deleted.add(first["task_id"])
+            again = self.run_on(server, kind, fields)
+            self.assertNotEqual(again["task_id"], first["task_id"], kind)
+            self.assertEqual(self.run_on(server, kind, fields)["task_id"], again["task_id"])
+
+    def test_a_task_deleted_while_it_runs_is_not_paid_for_again_unasked(self):
+        server = FakeServer({"get_task": [{"status": "IN_PROGRESS", "progress": 5},
+                                          meshy_mcp.ToolError("get_task: Task not found.")]})
+        with self.assertRaisesRegex(RuntimeError, "Run this card again to make a new one"):
+            self.run_on(server, "image")
+        self.assertEqual(server.made, 1)
+
+    def test_get_task_waits_on_the_server(self):
+        server, clock = FakeServer(), Clock()
+        original = server.call
+
+        def call(name, arguments):
+            if name == "get_task":
+                clock.now += arguments.get("wait_seconds", 0)
+            return original(name, arguments)
+        server.call = call
+        self.run_on(server, "image", clock=clock)
+        self.assertEqual(server.args("get_task")["wait_seconds"], meshy_worker.WAIT_SECONDS)
+        self.assertEqual(clock.now, 2 * meshy_worker.WAIT_SECONDS)  # no sleep on top of the server's wait
+
+    def test_get_task_is_polled_where_the_server_does_not_wait(self):
+        refusal = 'get_task: validating "arguments": unexpected additional properties ["wait_seconds"]'
+        server, clock = FakeServer({"get_task": [meshy_mcp.ToolError(refusal)]}), Clock()
+        self.run_on(server, "image", clock=clock)
+        self.assertEqual(clock.now, meshy_worker.POLL_SECONDS)
+        self.assertNotIn("wait_seconds", server.calls[-2][1])
+
+    def test_a_short_balance_stops_before_anything_is_sent(self):
+        back = self.root / "back.png"
+        back.write_bytes(b"\x89PNG back")
+        stray = self.root / "prop.glb"
+        stray.write_bytes(glb_bytes(b"foreign3"))
+        image = {"image": str(self.image)}
+        for kind, fields, price in (
+                ("image", image, 30), ("image", {**image, "should_texture": False}, 20),
+                ("image", {**image, "geometry_resolution": "4k"}, 35), ("image", {**image, "ai_model": "meshy-t2"}, 15),
+                ("multiview", {"view1": str(self.image), "view2": str(back)}, 30),
+                ("text", {"prompt": "chair"}, 30), ("text", {"prompt": "chair", "should_texture": False}, 20),
+                ("imagegen", {"prompt": "a robot"}, 9), ("imagegen", {"prompt": "a robot", "image": str(self.image)}, 12),
+                ("retexture", {"mesh": str(stray), "texture_prompt": "moss", "texture_resolution": "8k"}, 15),
+                ("retexture", {"mesh": str(stray), "image": str(self.image), "ai_model": "meshy-n1"}, 10)):
+            server = FakeServer(balance=price - 1)
+            with self.assertRaisesRegex(ValueError, f"costs {price} credits and the Meshy balance is {price - 1}"):
+                self.run_on(server, kind, fields)
+            self.assertEqual(server.names(), ["get_balance"], fields)
+            self.run_on(FakeServer(balance=price), kind, fields)
+
+    def test_a_balance_that_cannot_be_read_does_not_stop_a_run(self):
+        server = FakeServer({"get_balance": [meshy_mcp.ToolError("get_balance: " + UNAVAILABLE)]})
+        self.run_on(server, "image")
+        self.assertEqual(server.made, 1)
+
+    def test_a_repeatable_step_says_what_it_costs_when_credits_run_out(self):
+        for kind, fields, tool in self.repeatable():
+            short = meshy_mcp.ToolError(f"{tool}: Not enough Meshy credits for this generation." + FREED)
+            price = OTHER_PRICES[tool]
+            with self.assertRaisesRegex(ValueError, f"costs {price} credits and the Meshy balance is 1"):
+                self.run_on(FakeServer({tool: [short]}, balance=1), kind, fields)
+
+    def test_the_free_plan_is_warned_once_before_credits_are_spent(self):
+        for kind, fields in (("image", None), ("text", {"prompt": "chair"})):
+            server = FakeServer(downloads=FREE)
+            with self.assertRaisesRegex(ValueError, "^No credits were spent. .* Run this card again to make the model"):
+                self.run_on(server, kind, fields)
+            self.assertEqual(server.names(), ["get_balance"])
+            self.run_on(server, kind, fields)
+            self.assertGreaterEqual(server.made, 1)
+        for downloads in ({**FREE, "extra_left": 1}, {**FREE, "plan": "starter"}, None):
+            self.run_on(FakeServer(downloads=downloads), "text", {"prompt": f"chair {downloads}"})
+        self.run_on(FakeServer(downloads=FREE), "imagegen")  # pictures are not affected
+
+
 class McpClientTests(unittest.TestCase):
-    def test_note_is_the_text_before_the_answer(self):
-        text = 'Downloads left on the free plan as of now: 3 of 10 this period.\n{"balance":5,"prices":{}}'
-        self.assertEqual(meshy_mcp._note([text]), "Downloads left on the free plan as of now: 3 of 10 this period.")
-        self.assertEqual(meshy_mcp._note(['{"balance":5}']), "")
-
     def test_status_shows_credits_and_downloads_left(self):
-        class Balance:
-            note = "Downloads: unlimited on this plan.\nSomething for the agent."
+        def shown(downloads):
+            client = mock.Mock()
+            client.return_value.call.return_value = {"balance": 120, "prices": {}, "downloads": downloads}
+            with mock.patch.object(meshy_auth, "signed_in", return_value=True), \
+                    mock.patch.object(meshy_worker, "Client", client):
+                return meshy_worker.Jobs(FakeJob({}), FakeClient()).status()["text"]
 
-            def __init__(self, *args, **kwargs):
-                pass
+        starter = {"plan": "starter", "unlimited": False, "period_left": 7, "period_limit": 10, "extra_left": 0}
+        head = "Signed in to Meshy · 120 credits"
+        self.assertEqual(shown(None), head)
+        self.assertEqual(shown(starter), head + " · 7 of 10 downloads left this period")
+        self.assertEqual(shown({**starter, "extra_left": 1}),
+                         head + " · 7 of 10 downloads left this period, 1 extra download left")
+        self.assertEqual(shown({"plan": "pro", "unlimited": True, "period_left": 0, "period_limit": 0, "extra_left": 0}),
+                         head + " · Unlimited downloads")
+        # The Free plan's count for the period does not say whether a model made here can be saved.
+        self.assertEqual(shown(FREE), head + " · Saving a model may need a paid plan or extra downloads")
+        self.assertEqual(shown({**FREE, "extra_left": 2}), head + " · 2 extra downloads left")
 
-            def call(self, name, arguments):
-                return {"balance": 120, "prices": {}}
-
-        job = FakeJob({})
-        with mock.patch.object(meshy_auth, "signed_in", return_value=True), \
-                mock.patch.object(meshy_worker, "Client", Balance):
-            result = meshy_worker.Jobs(job, FakeClient()).status()
-        self.assertEqual(result["text"], "Signed in to Meshy · 120 credits · Downloads: unlimited on this plan.")
+    def test_a_server_that_keeps_failing_counts_as_an_outage(self):
+        client = meshy_mcp.Client()
+        client._initialized = True
+        for status in (429, 500, 502, 503, 504):
+            http = mock.Mock(return_value=(status, {}, b"<html>"))
+            with mock.patch.object(meshy_auth, "access_token", return_value="t"), \
+                    mock.patch.object(meshy_auth, "http", http), mock.patch.object(meshy_mcp.time, "sleep"):
+                with self.assertRaisesRegex(meshy_mcp.NetworkError, f"HTTP {status}"):
+                    client.call("get_task", {"task_id": "t"})
+            self.assertEqual(http.call_count, meshy_mcp.MAX_RETRIES + 1)
 
     def test_reply_reads_event_stream(self):
         payload = b'event: message\ndata: {"jsonrpc":"2.0","id":7,"result":{"ok":true}}\n\n'

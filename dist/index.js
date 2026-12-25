@@ -85,29 +85,35 @@ const TEXT_DEFAULTS = {
 };
 const MODELS = [
   { value: "latest", label: "Meshy latest" },
+  { value: "meshy-7.5", label: "Meshy 7.5" },
   { value: "meshy-7.1", label: "Meshy 7.1" },
-  { value: "meshy-7", label: "Meshy 7" },
-  { value: "meshy-6", label: "Meshy 6" },
-  { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
   { value: "meshy-t2.5", label: "Meshy T2.5 (low poly)" },
   { value: "meshy-t2", label: "Meshy T2 (low poly, fast)" },
 ];
-const TOPOLOGY = [{ value: "triangle", label: "Triangles" }, { value: "quad", label: "Quads (remeshes)" }];
+const TOPOLOGY = [{ value: "triangle", label: "Triangles" }, { value: "quad", label: "Quads" }];
 const TEXT_DETAILS = [
   { value: "standard", label: "Standard" },
-  { value: "2k", label: "2K, finer (Meshy 7, paid plans, more credits)" },
+  { value: "2k", label: "2K, finer (Meshy 7.5 or 7.1, paid plans, more credits)" },
 ];
-const MESHY_7 = ["latest", "meshy-7.1", "meshy-7"];
+const FINE_DETAIL = ["latest", "meshy-7.5", "meshy-7.1"];
+// Credits, as Meshy lists them: an untextured model, a 2K or 4K geometry pass on top, and a texture (8K costs more).
+const MODEL_CREDITS = { latest: 20, "meshy-7.5": 20, "meshy-7.1": 20, "meshy-t2.5": 5, "meshy-t2": 5 };
+const DETAIL_CREDITS = 5;
+const textureCredits = (resolution) => (resolution === "8k" ? 15 : 10);
 const POSES = [
   { value: "none", label: "As described" }, { value: "t-pose", label: "T-pose (to rig)" },
   { value: "a-pose", label: "A-pose" },
 ];
 
-// The settings the Text to 3D card shows for its model: Geometry detail is Meshy 7's, and a low-poly model makes
-// triangles alone. A card saved with a hidden setting runs as the card shows it.
+// A saved card can name a model Meshy has since stopped offering: the worker refuses it, and the settings say so.
+const unavailable = (value, options) => !options.some((o) => o.value === value) &&
+  note("The model this card was saved with is no longer available here. Choose another one.");
+
+// The settings the Text to 3D card shows for its model: Geometry detail is for Meshy 7.5 and 7.1, and a low-poly model
+// makes triangles alone. A card saved with a hidden setting runs as the card shows it.
 function textParamsFor(params) {
   const out = { ...params };
-  if (!MESHY_7.includes(out.ai_model)) out.geometry_resolution = "standard";
+  if (!FINE_DETAIL.includes(out.ai_model)) out.geometry_resolution = "standard";
   if (String(out.ai_model).startsWith("meshy-t")) out.topology = "triangle";
   return out;
 }
@@ -116,6 +122,8 @@ function TextEditor({ node, canvasId }) {
   const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
   const p = { ...TEXT_DEFAULTS, ...node.params };
   const lowPoly = String(p.ai_model).startsWith("meshy-t");
+  const fine = FINE_DETAIL.includes(p.ai_model) && p.geometry_resolution !== "standard";
+  const preview = MODEL_CREDITS[p.ai_model] + (fine ? DETAIL_CREDITS : 0);
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
   return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
     row("Prompt", "prompt", h("textarea", {
@@ -131,6 +139,7 @@ function TextEditor({ node, canvasId }) {
         ["geometry_resolution", "topology"].forEach((key) => hidden[key] !== p[key] && setParam(key, hidden[key]));
       },
     })),
+    unavailable(p.ai_model, MODELS),
     row("Texture", "should_texture", h(CheckboxParamInput, {
       checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
     })),
@@ -141,7 +150,7 @@ function TextEditor({ node, canvasId }) {
       value: p.texture_prompt, maxLength: 800, placeholder: "Optional: how the texture should look",
       style: { ...inputStyle, width: "100%" }, onChange: (e) => setParam("texture_prompt", e.target.value),
     })),
-    MESHY_7.includes(p.ai_model) && row("Geometry detail", "geometry_resolution", h(CustomSelect, {
+    FINE_DETAIL.includes(p.ai_model) && row("Geometry detail", "geometry_resolution", h(CustomSelect, {
       value: p.geometry_resolution, options: TEXT_DETAILS, onChange: (v) => setParam("geometry_resolution", v),
     })),
     !lowPoly && row("Topology", "topology", h(CustomSelect, {
@@ -153,9 +162,11 @@ function TextEditor({ node, canvasId }) {
       onCommit: (v) => setParam("target_polycount", v), onClear: () => setParam("target_polycount", 0),
     })),
     row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
-    note(p.should_texture
-      ? "Meshy makes an untextured preview, then textures it: both steps spend credits."
-      : "Makes Meshy's untextured preview."));
+    fine && (p.topology === "quad" || p.target_polycount > 0) &&
+      note("Quads or a face count would remesh the finer detail away: choose Standard detail, or triangles and no face count."),
+    preview > 0 && note(p.should_texture
+      ? `Meshy makes an untextured preview (${preview} credits), then textures it (${textureCredits()} credits).`
+      : `Makes Meshy's untextured preview for ${preview} credits.`));
 }
 
 registerNodeKind({
@@ -165,7 +176,7 @@ registerNodeKind({
     label: "Meshy Text to 3D", color: COLOR, category: "Generate",
     description: "Make a 3D model (GLB) from a text prompt of up to 800 characters with your Meshy account. " +
       "Textured by default (a preview, then a texture). For a character you will rig, set pose_mode to t-pose " +
-      "instead of describing the pose in the prompt. Quads or a face count remesh the model.",
+      "instead of describing the pose in the prompt. Quads or a face count need standard geometry detail.",
   },
   factory: (position = { x: 0, y: 0 }) => baseNode("meshyCanvas.text", "Meshy Text to 3D", position,
     [pin("prompt", "text", "input"), pin("mesh", "mesh", "output")], { ...TEXT_DEFAULTS }),
@@ -196,9 +207,7 @@ const MULTI_DEFAULTS = {
 };
 const MULTI_MODELS = [
   { value: "latest", label: "Meshy latest" },
-  { value: "meshy-7", label: "Meshy 7" },
-  { value: "meshy-6", label: "Meshy 6" },
-  { value: "meshy-6-lite", label: "Meshy 6 Lite (draft)" },
+  { value: "meshy-7.5", label: "Meshy 7.5" },
 ];
 
 function MultiViewEditor({ node, canvasId }) {
@@ -208,6 +217,7 @@ function MultiViewEditor({ node, canvasId }) {
   return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
     note("Wire two to four pictures of the same object from different sides, the front first."),
     row("Model", "ai_model", h(CustomSelect, { value: p.ai_model, options: MULTI_MODELS, onChange: (v) => setParam("ai_model", v) })),
+    unavailable(p.ai_model, MULTI_MODELS),
     row("Texture", "should_texture", h(CheckboxParamInput, {
       checked: !!p.should_texture, ariaLabel: "Texture", onChange: (v) => setParam("should_texture", v),
     })),
@@ -224,7 +234,9 @@ function MultiViewEditor({ node, canvasId }) {
       integer: true, ariaLabel: "Face count",
       onCommit: (v) => setParam("target_polycount", v), onClear: () => setParam("target_polycount", 0),
     })),
-    row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })));
+    row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
+    MODEL_CREDITS[p.ai_model] && note(
+      `Costs ${MODEL_CREDITS[p.ai_model] + (p.should_texture ? textureCredits() : 0)} credits.`));
 }
 
 registerNodeKind({
@@ -266,8 +278,6 @@ const REMESH_DEFAULTS = { topology: "quad", target_polycount: 30000 };
 const RETEXTURE_DEFAULTS = { texture_prompt: "", ai_model: "meshy-7", enable_pbr: true, texture_resolution: "2k" };
 const TEXTURE_MODELS = [
   { value: "meshy-7", label: "Meshy 7 texture (PBR, up to 8K)" },
-  { value: "meshy-6", label: "Meshy 6 texture" },
-  { value: "meshy-6-lite", label: "Meshy 6 Lite texture" },
   { value: "meshy-n1", label: "Meshy N1 texture (from the reference picture alone)" },
 ];
 const RESOLUTIONS = [{ value: "2k", label: "2K" }, { value: "4k", label: "4K" }, { value: "8k", label: "8K" }];
@@ -290,19 +300,21 @@ function RetextureEditor({ node, canvasId }) {
   const p = { ...RETEXTURE_DEFAULTS, ...node.params };
   const n1 = p.ai_model === "meshy-n1";
   return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
-    note("Wire a mesh into Mesh. Then write a texture prompt, wire a picture into Reference picture, or both: " +
-      "the picture sets the look. Meshy N1 textures from the picture alone."),
+    note("Wire a mesh into Mesh. Then write a texture prompt or wire a picture into Reference picture, not both. " +
+      "Meshy N1 textures from the picture alone."),
     !n1 && h(ParamRow, { label: "Texture prompt", paramKey: "texture_prompt" }, h("textarea", {
       value: p.texture_prompt, rows: 2, maxLength: 800, placeholder: "How the texture should look",
       style: { ...inputStyle, width: "100%", resize: "vertical" }, onChange: (e) => setParam("texture_prompt", e.target.value),
     })),
     h(ParamRow, { label: "Texture model", paramKey: "ai_model" },
       h(CustomSelect, { value: p.ai_model, options: TEXTURE_MODELS, onChange: (v) => setParam("ai_model", v) })),
+    unavailable(p.ai_model, TEXTURE_MODELS),
     !n1 && h(ParamRow, { label: "PBR maps", paramKey: "enable_pbr" }, h(CheckboxParamInput, {
       checked: !!p.enable_pbr, ariaLabel: "PBR maps", onChange: (v) => setParam("enable_pbr", v),
     })),
     !n1 && h(ParamRow, { label: "Resolution", paramKey: "texture_resolution" },
-      h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })));
+      h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })),
+    note(`Costs ${textureCredits(n1 ? "2k" : p.texture_resolution)} credits.`));
 }
 
 // --- Animate -----------------------------------------------------------------------------------------------------------
@@ -440,8 +452,8 @@ const CARDS = {
   },
   status: {
     label: "Meshy Account Status",
-    description: "Shows whether this computer is signed in to Meshy, your Meshy credit balance and how many " +
-      "downloads your plan has left.",
+    description: "Shows whether this computer is signed in to Meshy, your Meshy credit balance and the downloads " +
+      "you have left.",
   },
 };
 

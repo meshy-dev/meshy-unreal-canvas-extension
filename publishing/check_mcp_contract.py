@@ -41,7 +41,7 @@ READS = {
     "create_upload": ["upload_id", "upload_url", "upload_method", "upload_headers"],
     "get_task": ["status", "progress", "error", "image_urls", "texturable", "formats"],
     "download_model": ["url"],
-    "get_balance": ["balance"],
+    "get_balance": ["balance", "prices", "downloads", "other_prices"],
     "list_animations": ["animations"],
 }
 # Tools the worker calls outside the cards' option matrix: the Account Status card's balance.

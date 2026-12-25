@@ -37,7 +37,8 @@ class RpcError(RuntimeError):
 
 
 class NetworkError(RuntimeError):
-    """Meshy could not be reached (after a few quick retries). The call may be tried again."""
+    """Meshy could not be reached, or answered that it is busy or broken (HTTP 429 or 5xx), after a few quick retries.
+    The call may be tried again."""
 
 
 class Client:
@@ -48,7 +49,6 @@ class Client:
         self.protocol = PROTOCOL_VERSION
         self._token = None
         self._initialized = False
-        self.note = ""  # the server's note to the last tool answer, such as the downloads a plan has left
 
     # --- transport ---
 
@@ -79,7 +79,9 @@ class Client:
                 raise meshy_auth.SignInRequired("Meshy refused the sign-in; run the Meshy Sign In card again")
             if status == 403:
                 raise RuntimeError("Meshy refused this request (403); an API key with an IP allowlist cannot be used")
-            if status in (429, 503) and attempt < MAX_RETRIES:
+            if status == 429 or status >= 500:
+                if attempt == MAX_RETRIES:
+                    raise NetworkError(f"Meshy is not answering just now (HTTP {status})")
                 delay = response_headers.get("retry-after", "")
                 time.sleep(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** attempt)
                 continue
@@ -135,7 +137,6 @@ class Client:
                                       "happening, update Meshy for Unreal Canvas.") from None
             raise
         texts = [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
-        self.note = _note(texts)
         if result.get("isError"):
             raise ToolError(f"{name}: " + (" ".join(texts).strip() or "refused by Meshy"))
         if isinstance(result.get("structuredContent"), dict):
@@ -148,18 +149,6 @@ class Client:
             if isinstance(value, dict):
                 return value
         return {"text": "\n".join(texts)}
-
-
-def _note(texts: list[str]) -> str:
-    """The note in a tool answer's text, which is the note followed by the answer as one line of JSON."""
-    lines = [line.strip() for line in "\n".join(texts).strip().splitlines() if line.strip()]
-    if lines:
-        try:
-            json.loads(lines[-1])
-            lines.pop()
-        except ValueError:
-            pass
-    return "\n".join(lines)
 
 
 def _reply(content_type: str, payload: bytes, request_id) -> dict | None:
