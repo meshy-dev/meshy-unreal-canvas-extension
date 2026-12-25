@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.1.2] - 2026-12-25
+
+### Added
+
+- Meshy 7.5 in Meshy Image to 3D, Meshy Text to 3D and Meshy Multi-View to 3D, with 2K and 4K geometry
+  detail where the card offers it.
+- **Skeleton** in Meshy Auto-Rig: UE5 Mannequin, Meshy's own, Unity Humanoid and others. The default is
+  still Mixamo's, so a card you already use makes the same rig. Animations use the rig's skeleton.
+- A run that ended after Meshy started a generation (the connection stayed down, you selected Stop, or a
+  download was refused) is picked up when you run the card again with the same settings and inputs,
+  instead of paying for a new one.
+- Before a generation spends credits or uploads anything, the card compares your balance with Meshy's
+  current prices and stops with both numbers if it is short. Meshy Text to 3D, Meshy Multi-View to 3D and
+  Meshy Retexture show what a run costs.
+- On the Free plan with no extra downloads, a card that makes a model stops once before it spends credits
+  and says that saving the model may need a paid plan or extra downloads. Run it again to make the model
+  anyway.
+
+### Changed
+
+- Meshy 6 and Meshy 6 Lite are gone from every card, and Meshy 7 from the models of the three 3D cards; it
+  stays as a texture model. A card saved with one of them stops before it uploads anything and names the
+  models it can use.
+- 2K or 4K geometry detail together with quads or a face count is refused before anything is uploaded: the
+  remesh would discard the detail you pay extra for.
+- When Meshy refuses a download, the card says the model is kept in your Meshy account and links to it and
+  to the plans.
+- A run asks Meshy to answer as soon as a task finishes, instead of asking every 3 seconds.
+
+### Fixed
+
+- Meshy Retexture asked for a prompt, a reference picture or both, but Meshy takes one of them. The card
+  now says so, and refuses both before it uploads anything.
+- A server error, or an answer that Meshy is temporarily unavailable, no longer ends a run whose task has
+  started: the run waits and goes on.
+- When Meshy does not confirm that a generation started, the card no longer says that it did not. Running
+  it again asks about the same request, so Meshy makes it, and charges for it, at most once.
+- Meshy Remesh, Meshy Auto-Rig and library actions in Meshy Animate no longer repeat an old failure for 30
+  days after a create that failed, and make a new result when the first one was deleted on meshy.ai.
+- Meshy Account Status shows the downloads you have left again.
+
 ## [0.1.1] - 2026-12-03
 
 ### Changed

@@ -10,7 +10,7 @@ It needs Unreal Canvas 0.21.0 or later (plugin API 1) and is tested on Unreal Ca
 
 1. Open **Settings → Extensions → Install → From a git repository**.
 2. Paste `https://github.com/meshy-dev/meshy-unreal-canvas-extension` into **Repository URL**.
-3. Leave **Release tag** empty for the newest release, or enter a version tag such as `v0.1.0`, and select **Install**.
+3. Leave **Release tag** empty for the newest release, or enter a version tag such as `v0.1.2`, and select **Install**.
 4. Under **Installed → Plugins**, find **Meshy for Unreal Canvas** and select **Allow**.
 
 Installing from git needs a release tag. To try an untagged copy, put this folder in the plugins folder that **Settings → Extensions** names under **Plugins** (`%APPDATA%\com.epicgames.unrealcanvas\plugins` on Windows), then select **Allow**.
@@ -23,7 +23,7 @@ Installing from git needs a release tag. To try an untagged copy, put this folde
 
 ## Manage your sign-in
 
-The first Meshy run opens Meshy's sign-in page in your browser. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and how many downloads your plan has left.
+The first Meshy run opens Meshy's sign-in page in your browser. You can also sign in ahead of time with the **Meshy Sign In** card (**Insert → Meshy for Unreal Canvas**). **Meshy Account Status** shows whether this computer is signed in, your credit balance and the downloads you have left. On the Free plan it says instead that saving a model may need a paid plan or extra downloads, since Meshy decides for each model.
 
 - The session is kept for your operating-system account only: on Windows it is encrypted with DPAPI, on macOS it goes in the login Keychain, and on Linux in the Secret Service (`secret-tool`).
 - To sign out, run `python scripts/meshy_auth.py logout` in the plugin's folder (the folder button on its row in **Settings → Extensions** opens it). You can also revoke **Meshy for Unreal Canvas** under **Settings → Profile → Authorized apps** on meshy.ai.
@@ -32,15 +32,20 @@ The first Meshy run opens Meshy's sign-in page in your browser. You can also sig
 ## Generate
 
 - **Text to image and image to image.** In the Image toolshelf (or an Image Generator card), choose **Meshy Image (Meshy account)** and write a prompt. With no picture connected it makes a new one; with a picture connected as its reference it makes a changed one, such as the same object from another side. Pick the aspect ratio in its settings.
-- **Image to 3D.** In a Mesh card, choose **Meshy Image to 3D (Meshy account)** and connect one picture. The settings are the Meshy model, the texture model, texture and PBR, an optional texture prompt, geometry detail, topology, face count and pose. Geometry detail 2K or 4K is Meshy 7's finer pass (4K on Meshy 7.1), for paid plans and more credits; Text to 3D offers 2K. Pick **T-pose** if you plan to rig the result. Canvas 0.21 passes a plugin's mesh model one picture only; for several views, use **Meshy Multi-View to 3D** below.
+- **Image to 3D.** In a Mesh card, choose **Meshy Image to 3D (Meshy account)** and connect one picture. The settings are the Meshy model, the texture model, texture and PBR, an optional texture prompt, geometry detail, topology, face count and pose. The models are Meshy latest, 7.5 and 7.1, and the low-poly T2.5 and T2; the texture models are Meshy 7 and Meshy N1. Geometry detail 2K or 4K is a finer pass of Meshy latest, 7.5 and 7.1, for paid plans and more credits; Text to 3D offers 2K. It needs triangles and no face count, because quads or a face count would remesh the finer detail away. Pick **T-pose** if you plan to rig the result. Canvas 0.21 passes a plugin's mesh model one picture only; for several views, use **Meshy Multi-View to 3D** below.
 - **Text to 3D.** Place **Insert → Meshy for Unreal Canvas → Meshy Text to 3D**, write the prompt in its settings (**Edit**, or the Inspector), and select **Run**. In a graph, you can wire text into its prompt pin instead. With **Texture** on, Meshy makes a preview and then textures it, and you pay for both steps. With **Texture** off, you get the untextured preview. It is a card of its own because Canvas 0.21's Mesh card always hands a plugin's model a picture.
-- **Multi-view to 3D.** In a Graph, add **Meshy Multi-View to 3D** (right-click → search "Meshy"), wire two to four pictures of the same object from different sides into **Front**, **View 2**, **View 3** and **View 4**, and run it. It needs a Graph because a card on a canvas has no pins.
+- **Multi-view to 3D.** In a Graph, add **Meshy Multi-View to 3D** (right-click → search "Meshy"), wire two to four pictures of the same object from different sides into **Front**, **View 2**, **View 3** and **View 4**, and run it. It offers Meshy latest and 7.5. It needs a Graph because a card on a canvas has no pins.
 - **Remesh.** In a Graph, wire a model this plugin made into **Meshy Remesh**, and choose triangles or quads and a face count. Its texture is kept.
-- **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt, wire a reference picture into **Reference picture**, or both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
-- **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Result**, choose the rigged character or its walking or running animation.
+- **Retexture.** In a Graph, wire a mesh into **Meshy Retexture**, then write a texture prompt or wire a reference picture into **Reference picture**. Meshy textures from one of them, not both. A textured model, or a file from elsewhere, is uploaded to Meshy first.
+- **Auto-Rig.** In an Auto-Rig card, choose **Meshy Auto-Rig (Meshy account)** and connect a textured humanoid made by this plugin on this computer. Meshy rigs only models it made itself. Under **Skeleton**, choose the skeleton the character gets: Mixamo by default, or another such as **UE5 Mannequin**. Its animations use the same one. Under **Result**, choose the rigged character or its walking or running animation.
 - **Animate.** In a Graph, wire a character **Meshy Auto-Rig** made into **Meshy Animate**. Under **Library actions**, type a search such as *dance* in **Search** and press Enter, then pick matches to add them: up to 10 actions, played in order, 3 credits each. **Actions** stays editable, so you can also type an action's name or id. Under **Describe a motion**, write the movement (up to 400 characters), its length (2 to 10 seconds) and the mode: Prime costs 10 credits and Swift 3, plus 3 to play it on the character. The result is one GLB: each library action is an animation clip of its own, in the order listed, and a described motion is one clip. Running it again with the same library actions is free for 30 days.
 
-Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. If your plan cannot download the model, the run fails after generating and says so; **Meshy Account Status** shows the downloads you have left. If you select **Stop**, Canvas stops waiting, but Meshy may still finish the job and charge for it.
+## Credits, downloads and interrupted runs
+
+- **Credits.** Text to 3D, Multi-View to 3D, Remesh, Retexture and Animate show what a run costs. Before a generation starts or uploads anything, the plugin compares your balance with Meshy's current prices, and stops with both numbers if the balance is short.
+- **Downloads.** Each run downloads the model as GLB, and the download counts toward your monthly downloads if your Meshy plan has a limit. Meshy decides for each model whether your plan can download it. On the Free plan with no extra downloads, a card stops once before it spends credits and says that saving the model may need a paid plan or extra downloads; run it again to make the model anyway. If a download is refused, the model stays in your Meshy account and the card links to it.
+- **Interrupted runs.** If Meshy is busy or your connection drops, a run waits and goes on. If it ends before its result is downloaded (you select **Stop**, the connection stays down, or a download is refused), Meshy may still finish the job and charge for it. Run the card again with the same settings and inputs, and it picks up that job instead of paying for a new one. Until then, the plugin keeps the job's id, and the settings of a request Meshy has not answered yet, on this computer for up to 30 days. Once a result is downloaded, running the card again makes a new one.
+- **Models no longer offered.** A card saved with a model that is no longer available stops before it uploads anything and names the models it can use.
 
 ## Develop
 
@@ -52,6 +57,7 @@ scripts/meshy_worker.py       job handlers: imagegen, image, multiview, text, ri
 scripts/meshy_mcp.py          stateless MCP client for the hosted server
 scripts/meshy_auth.py         OAuth 2.1 sign-in, refresh and sign-out
 scripts/meshy_store.py        the OS-protected session store
+scripts/meshy_runs.py         the record that lets a card pick up a generation it did not finish
 dist/index.js                 Text to 3D, Multi-View, Remesh, Retexture, Animate, Sign In and Status cards
 tests/                        offline tests (python -m unittest discover -s tests)
 tests/fixtures/               a saved copy of the hosted server's tools/list
