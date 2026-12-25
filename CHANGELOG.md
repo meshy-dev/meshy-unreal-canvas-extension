@@ -10,10 +10,12 @@
   still Mixamo's, so a card you already use makes the same rig. Animations use the rig's skeleton.
 - A run that ended after Meshy started a generation (the connection stayed down, you selected Stop, or a
   download was refused) is picked up when you run the card again with the same settings and inputs,
-  instead of paying for a new one.
+  instead of paying for a new one. Right after Stop, the new run waits up to 20 seconds for the stopped one
+  to end.
 - Before a generation spends credits or uploads anything, the card compares your balance with Meshy's
-  current prices and stops with both numbers if it is short. Meshy Text to 3D, Meshy Multi-View to 3D and
-  Meshy Retexture show what a run costs.
+  current prices and stops with both numbers if it is short. If credits run short between the two steps of
+  a run, the card says that the first one is kept, and the next run goes on from it. Meshy Text to 3D,
+  Meshy Multi-View to 3D and Meshy Retexture show what a run costs.
 - On the Free plan with no extra downloads, a card that makes a model stops once before it spends credits
   and says that saving the model may need a paid plan or extra downloads. Run it again to make the model
   anyway.
@@ -25,8 +27,8 @@
   models it can use.
 - 2K or 4K geometry detail together with quads or a face count is refused before anything is uploaded: the
   remesh would discard the detail you pay extra for.
-- When Meshy refuses a download, the card says the model is kept in your Meshy account and links to it and
-  to the plans.
+- When Meshy refuses a download, the card says the model is kept in your Meshy account, links to it and to
+  the plans, and says how to make a different one instead.
 - A run asks Meshy to answer as soon as a task finishes, instead of asking every 3 seconds.
 
 ### Fixed

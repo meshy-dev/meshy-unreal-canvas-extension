@@ -335,7 +335,7 @@ class Jobs:
     def __init__(self, job, client: Client | None = None, *, sleep=time.sleep, opener=urlopen,
                  clock=time.monotonic):
         self.job = job
-        self.client = client or Client(self.tick)
+        self.client = client or Client(self.tick, pause=self.pause)
         self.sleep = sleep
         self.opener = opener
         self.clock = clock
@@ -349,6 +349,14 @@ class Jobs:
         # Canvas 0.21 forwards only worker stages that carry a fraction, so every stage carries one.
         self.job.progress(frac, message)
 
+    def pause(self, seconds: float) -> None:
+        """Sleep, but end the run within a second of Stop, so that the next run can pick up its record."""
+        self.job.raise_if_cancelled()
+        while seconds > 0:
+            self.sleep(min(seconds, 1))
+            seconds -= 1
+            self.job.raise_if_cancelled()
+
     # --- Meshy calls ---
 
     @contextlib.contextmanager
@@ -356,7 +364,12 @@ class Jobs:
         """The record of a run that spends credits, kept until the run ends with its result (meshy_runs). ``costs``
         are its paid tools' prices; ``model``: it downloads a model, which a plan may not allow."""
         key = json.dumps([settings, [fingerprint(path) for path in files]], sort_keys=True)
-        with meshy_runs.claim(key) as self.run:
+
+        def pause(seconds: float) -> None:
+            self.tick("Waiting for another run with these settings to end")
+            self.pause(seconds)
+
+        with meshy_runs.claim(key, pause) as self.run:
             self.costs, self.makes_model, self.rerun_is_free, self.checked = costs, model, repeatable, False
             yield
             self.run.forget()
@@ -377,7 +390,8 @@ class Jobs:
         answer = self.balance()
         if not self.rerun_is_free:
             self.check_credits(answer)
-        if self.makes_model and _cannot_save(answer.get("downloads")) and not self.run.warned():
+        if self.makes_model and not self.run.steps and _cannot_save(answer.get("downloads")) \
+                and not self.run.warned():
             raise ValueError("No credits were spent. Saving a model may need a paid plan or extra downloads, and your "
                              "Meshy account is on the Free plan with no extra downloads. Run this card again to make "
                              f"the model anyway and open it at {WORKSPACE_URL}, or see the plans at {PRICING_URL}")
@@ -386,6 +400,9 @@ class Jobs:
         need = _total([price(answer) for tool, price in self.costs.items() if tool not in self.run.steps])
         balance = _price(answer, "balance")
         if need is not None and balance is not None and balance < need:
+            if self.run.steps:
+                raise ValueError(f"The next step costs {need} credits and the Meshy balance is {balance}. What is "
+                                 f"already made is kept: add credits at {PRICING_URL} and run this card again to go on")
             raise ValueError(f"This costs {need} credits and the Meshy balance is {balance}. Nothing was started. "
                              f"Add credits at {PRICING_URL}")
 
@@ -393,19 +410,14 @@ class Jobs:
              repeatable: bool = False) -> dict:
         """One paid task from its create to its success; returns it as get_task answers it. The task an earlier run
         of this card left is picked up. ``uploads`` makes the arguments that name uploaded files, only when needed."""
-        request = self.run.steps.get(tool)
-        if request:
-            self.tick("Picking up what Meshy already started", start)
-            try:
-                task_id = request.get("task_id") or self.send(tool, request["arguments"], earlier=True)
-                self.run.save(tool, task_id=task_id)
-                return self.wait(task_id, label, start, end)
-            except Gone:
-                self.run.drop(tool)
+        task = self.pick_up(tool, label, start, end)
+        if task:
+            return task
         self.check_first()
         arguments = {**arguments, **(uploads() if uploads else {})}
         for last in (False, True):
             self.tick(f"Starting Meshy {label.lower()}", start)
+            self.job.raise_if_cancelled()  # Stop during the uploads: nothing is paid for yet
             try:
                 task_id = self.create(tool, arguments, repeatable=repeatable)
                 return self.wait(task_id, label, start, end)
@@ -413,7 +425,22 @@ class Jobs:
                 # Nothing was made, or a repeatable operation answered with a task deleted since: ask anew, once.
                 if last or not (repeatable or isinstance(error, NotMade)):
                     raise
-                self.sleep(2)
+                self.pause(2)
+
+    def pick_up(self, tool: str, label: str, start: float, end: float) -> dict | None:
+        """The task an earlier run of this card left for ``tool``, once it succeeds; None when there is none, or it is
+        gone. A run of two steps asks for its last one first: it needs nothing more from the step before."""
+        request = self.run.steps.get(tool)
+        if not request:
+            return None
+        self.tick("Picking up what Meshy already started", start)
+        try:
+            task_id = request.get("task_id") or self.send(tool, request["arguments"], earlier=True)
+            self.run.save(tool, task_id=task_id)
+            return self.wait(task_id, label, start, end)
+        except Gone:
+            self.run.drop(tool)
+            return None
 
     def create(self, tool: str, arguments: dict, *, repeatable: bool = False) -> str:
         """Start one Meshy task. A generation gets a new request_id, so running a card again makes a new take; it is
@@ -447,9 +474,8 @@ class Jobs:
         an earlier run made."""
         for attempt in range(CREATE_TRIES):
             if attempt:
-                self.job.raise_if_cancelled()
                 self.tick("Reconnecting to Meshy")
-                self.sleep(2 ** attempt)
+                self.pause(2 ** attempt)
             try:
                 result = self.client.call(tool, arguments)
             except (*OUTAGES, URLError, OSError):
@@ -480,8 +506,8 @@ class Jobs:
         """What to raise for a create Meshy refused, which started nothing."""
         text = str(error)
         self.drop(tool)
-        if earlier and (NOTHING_MADE in text or "upload" in text):
-            return Gone(_reason(error))  # it never started, and its upload may have expired since: ask anew
+        if earlier and (NOTHING_MADE in text or NOT_FOUND in text or "upload" in text):
+            return Gone(_reason(error))  # it never started, and what it names may be gone since: ask anew
         if self.run and self.run.resumed and not re.search(r"credit|Too many", text):
             self.run.forget()  # an earlier run's step may be what Meshy refuses, so the next run begins again
         if self.run and SHORT_OF_CREDITS in text:
@@ -508,9 +534,8 @@ class Jobs:
             if self.clock() + delay > deadline:
                 raise NetworkError(f"Lost the connection to Meshy; task {arguments.get('task_id', '')} keeps going on "
                                    "Meshy. Run this card again to pick it up")
-            self.job.raise_if_cancelled()
             self.tick("Reconnecting to Meshy", frac)
-            self.sleep(delay)
+            self.pause(delay)
             delay = min(delay * 2, 20)
 
     def spent(self, task_id: str) -> None:
@@ -556,7 +581,7 @@ class Jobs:
                     raise RuntimeError("Meshy cannot say whether this started. Running this card again starts, and "
                                        f"pays for, a new one, so look for it at {WORKSPACE_URL} first")
             self.tick(f"{label}: {progress}%", start + (end - start) * progress / 100)
-            self.sleep(max(0.0, POLL_SECONDS - (self.clock() - asked)))
+            self.pause(max(0.0, POLL_SECONDS - (self.clock() - asked)))
         raise RuntimeError(f"Meshy {label.lower()} took longer than {TASK_TIMEOUT // 60} minutes. Run this card again "
                            "to go on waiting for it")
 
@@ -589,6 +614,7 @@ class Jobs:
     def download(self, task: dict, name: str, animation: str | None = None) -> Path:
         """Download a succeeded task (as get_task answered it) as GLB. Meshy decides for each download whether the
         user's plan covers it; the model stays in their account either way."""
+        self.job.raise_if_cancelled()
         self.tick("Downloading the model", 0.96)
         task_id = task["task_id"]
         arguments = {"task_id": task_id, "format": "glb"}
@@ -603,7 +629,8 @@ class Jobs:
             raise RuntimeError(f"Meshy made the model but did not let it be downloaded: {_reason(error)} It is kept in "
                                f"your Meshy account at {WORKSPACE_URL}?select_task={task_id} and saving it may need a "
                                f"paid plan or extra downloads, see {PRICING_URL} for the plans. Then run this card "
-                               "again to download it without paying for it again") from None
+                               "again to download it without paying for it again. To make a different one instead, "
+                               "change a setting or the prompt, or delete this one on meshy.ai first") from None
         return self.fetch(link.get("url", ""), name, _check_glb)
 
     def fetch(self, url: str, name: str, check) -> Path:
@@ -636,7 +663,7 @@ class Jobs:
                         raise NetworkError("Could not download the result from Meshy. Run this card again to download "
                                            "it without paying for it again") from None
                     self.tick("Reconnecting to Meshy", 0.96)
-                    self.sleep(2 ** (attempt + 1))
+                    self.pause(2 ** (attempt + 1))
             suffix = check(part)
             if suffix:
                 dest = dest.with_suffix(suffix)
@@ -733,10 +760,12 @@ class Jobs:
         if textured:
             costs["text_to_3d_refine"] = lambda answer: _price(answer, "prices", "text_to_3d_refine")
         with self.paid_run(["text", preview_args, refine_args if textured else None], [], costs):
-            task = self.step("text_to_3d_preview", preview_args, "Preview", 0.03, 0.5 if textured else 0.95)
-            if textured:
-                task = self.step("text_to_3d_refine", {"preview_task_id": task["task_id"], **refine_args}, "Texture",
-                                 0.52, 0.95)
+            task = self.pick_up("text_to_3d_refine", "Texture", 0.52, 0.95) if textured else None
+            if not task:
+                task = self.step("text_to_3d_preview", preview_args, "Preview", 0.03, 0.5 if textured else 0.95)
+                if textured:
+                    task = self.step("text_to_3d_refine", {"preview_task_id": task["task_id"], **refine_args},
+                                     "Texture", 0.52, 0.95)
             return self.deliver(task, "meshy.glb")
 
     def rig(self) -> dict:
@@ -830,9 +859,11 @@ class Jobs:
             motion_args = {"prompt": prompt, "duration": duration, "mode": mode}
             costs = {"text_to_motion": motion_price, "animate_model": play_price}
             with self.paid_run(["motion", rig, motion_args], [], costs):
-                made = self.step("text_to_motion", motion_args, "Motion", 0.03, 0.5)
-                task = self.step("animate_model", {"task_id": rig, "motion_task_id": made["task_id"]}, "Animation",
-                                 0.52, 0.95)
+                task = self.pick_up("animate_model", "Animation", 0.52, 0.95)
+                if not task:
+                    made = self.step("text_to_motion", motion_args, "Motion", 0.03, 0.5)
+                    task = self.step("animate_model", {"task_id": rig, "motion_task_id": made["task_id"]},
+                                     "Animation", 0.52, 0.95)
                 glb = self.download(task, "meshy-animation.glb")
         else:
             action_ids = self._action_ids(actions)

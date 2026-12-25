@@ -42,8 +42,10 @@ class NetworkError(RuntimeError):
 
 
 class Client:
-    def __init__(self, tick=lambda message: None, *, interactive: bool = True, resource: str | None = None):
+    def __init__(self, tick=lambda message: None, *, interactive: bool = True, resource: str | None = None,
+                 pause=None):
         self.tick = tick
+        self.pause = pause or time.sleep  # waits between retries, and may raise to end the call
         self.interactive = interactive
         self.resource = resource or meshy_auth.RESOURCE
         self.protocol = PROTOCOL_VERSION
@@ -68,7 +70,7 @@ class Client:
             except (URLError, OSError, TimeoutError):
                 if attempt == MAX_RETRIES:
                     raise NetworkError("Could not reach Meshy") from None
-                time.sleep(2 ** attempt)
+                self.pause(2 ** attempt)
                 continue
             if status == 401 and not refreshed and "invalid_token" in response_headers.get("www-authenticate", ""):
                 refreshed = True
@@ -83,7 +85,7 @@ class Client:
                 if attempt == MAX_RETRIES:
                     raise NetworkError(f"Meshy is not answering just now (HTTP {status})")
                 delay = response_headers.get("retry-after", "")
-                time.sleep(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** attempt)
+                self.pause(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** attempt)
                 continue
             if status == 202 and not expect_reply:
                 return None

@@ -7,6 +7,7 @@ import json
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import meshy_auth  # noqa: E402
 import meshy_mcp  # noqa: E402
+import meshy_runs  # noqa: E402
 import meshy_store  # noqa: E402
 import meshy_worker  # noqa: E402
 
@@ -29,12 +31,18 @@ class FakeJob(dict):
     def __init__(self, fields):
         super().__init__(fields)
         self.ticks = []
+        self.stopped = False
 
     def progress(self, frac=None, stage=None):
         self.ticks.append((frac, stage))
 
     def raise_if_cancelled(self):
-        pass
+        if self.stopped:
+            raise Stopped("Cancelled")
+
+
+class Stopped(Exception):
+    """What the host raises in a job the user stopped."""
 
 
 PRICES = {"text_to_3d_preview": 20, "text_to_3d_refine": 10, "image_to_3d": 30, "image_to_3d_untextured": 20,
@@ -624,7 +632,7 @@ class RecoveryTests(WorkerCase):
 
     def run_on(self, server, kind, fields=None, clock=None):
         self.runs = getattr(self, "runs", 0) + 1
-        job = FakeJob({"out_dir": str(self.root / f"out-{self.runs}"), **(fields or self.fields(kind))})
+        self.job = job = FakeJob({"out_dir": str(self.root / f"out-{self.runs}"), **(fields or self.fields(kind))})
         clock = clock or Clock()
         original = server.call
         if kind == "imagegen":
@@ -822,6 +830,218 @@ class RecoveryTests(WorkerCase):
         self.assertEqual(clock.now, meshy_worker.POLL_SECONDS)
         self.assertNotIn("wait_seconds", server.calls[-2][1])
 
+    def stopped_when(self, server, tool, kind="image", fields=None, clock=None):
+        """Run a card that is stopped while ``tool`` is being called; the calls made from then on."""
+        original, since = server.call, []
+
+        def call(name, arguments):
+            if name == tool:
+                self.job.stopped = True
+            if self.job.stopped:
+                since.append(name)
+            return original(name, arguments)
+
+        server.call = call
+        try:
+            with self.assertRaises(Stopped):
+                self.run_on(server, kind, fields, clock)
+        finally:
+            server.call = original
+        return since
+
+    def test_a_run_stopped_while_waiting_is_picked_up(self):
+        for kind, tool in self.CARDS.items():
+            server = FakeServer()
+            self.assertEqual(self.stopped_when(server, "get_task", kind), ["get_task"], kind)
+            self.assertEqual((self.run_on(server, kind)["task_id"], server.made), (f"{tool}-1", 1), kind)
+
+    def test_a_run_stopped_as_its_task_finishes_uses_no_download(self):
+        for kind, tool in self.CARDS.items():
+            server = FakeServer(states={f"{tool}-1": [("SUCCEEDED", 100)]})
+            self.assertEqual(self.stopped_when(server, "get_task", kind), ["get_task"], kind)
+
+    def test_a_run_stopped_during_an_outage_ends_within_a_second(self):
+        server, clock = FakeServer({"get_task": [meshy_mcp.NetworkError("down")] * 1000}), Clock()
+        sleep = clock.sleep
+
+        def stop_later(seconds):
+            sleep(seconds)
+            self.job.stopped = clock.now >= 100  # in one of the long waits between two calls
+
+        clock.sleep = stop_later
+        with self.assertRaises(Stopped):
+            self.run_on(server, "image", clock=clock)
+        self.assertLess(clock.now, 101)
+        server.script = {}
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
+    def test_a_run_stopped_during_the_download_is_picked_up(self):
+        server, opener = FakeServer(), self.opener
+
+        def stopping(request, timeout=None):
+            self.job.stopped = self.job.stopped or request.get_method() == "GET"
+            return opener(request, timeout)
+
+        self.opener = stopping
+        with self.assertRaises(Stopped):
+            self.run_on(server, "image")
+        self.assertEqual(list(self.root.glob("out-1/*")), [])
+        self.opener = opener
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
+    def test_a_run_stopped_before_its_create_pays_for_nothing(self):
+        server = FakeServer()
+        self.assertEqual(self.stopped_when(server, "create_upload"), ["create_upload"])
+        self.assertEqual(server.made, 0)
+
+    def test_a_run_stopped_during_its_create_asks_about_the_same_request(self):
+        server = FakeServer({"image_to_3d": [meshy_mcp.NetworkError("lost")]})
+        self.assertEqual(self.stopped_when(server, "image_to_3d"), ["image_to_3d"])
+        self.run_on(server, "image")
+        self.assertEqual((len(server.ids("image_to_3d")), len(set(server.ids("image_to_3d"))), server.made), (2, 1, 1))
+
+    def overlap(self, ends_after):
+        """Run a card, stop it while Meshy holds its get_task call, and run it again; that call returns once the
+        second run has slept ``ends_after`` seconds. The second run's result, its server and its clock."""
+        server, clock, waiting, answer = FakeServer(), Clock(), threading.Event(), threading.Event()
+        original, ended = server.call, []
+
+        def held(name, arguments):
+            if name == "get_task" and not waiting.is_set():
+                waiting.set()
+                answer.wait(10)
+            return original(name, arguments)
+
+        first = FakeJob({"out_dir": str(self.root / "first"), **self.fields("image")})
+        server.call = held
+
+        def run_first():
+            try:
+                meshy_worker.Jobs(first, server, sleep=lambda s: None, opener=self.opener).image()
+            except Stopped:
+                ended.append(True)
+
+        thread = threading.Thread(target=run_first)
+        thread.start()
+        self.assertTrue(waiting.wait(10))
+        first.stopped = True
+        sleep = clock.sleep
+
+        def sleeping(seconds):
+            sleep(seconds)
+            if clock.now >= ends_after and not answer.is_set():
+                answer.set()
+                thread.join(10)
+
+        clock.sleep = sleeping
+        try:
+            result = self.run_on(server, "image", clock=clock)
+        finally:
+            answer.set()
+            thread.join(10)
+        self.assertEqual(ended, [True])
+        return result, server, clock
+
+    def test_a_run_started_while_the_stopped_one_is_ending_picks_up_its_task(self):
+        result, server, _ = self.overlap(ends_after=meshy_worker.WAIT_SECONDS + 2)
+        self.assertEqual((result["task_id"], server.made), ("image_to_3d-1", 1))
+        self.assertIn("Waiting for another run with these settings to end", [stage for _, stage in self.job.ticks])
+
+    def test_a_run_that_does_not_end_is_not_waited_for_forever(self):
+        result, server, clock = self.overlap(ends_after=10_000)
+        self.assertEqual((result["task_id"], server.made), ("image_to_3d-2", 2))
+        self.assertLess(clock.now, meshy_runs.ENDING_SECONDS + 10)
+        # The stopped run's task is still on record for the next run.
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 2))
+
+    def test_stop_ends_the_wait_for_another_run(self):
+        with meshy_runs.claim("same") as held:
+            held.save("image_to_3d", task_id="T1")
+            job, clock = FakeJob({}), Clock()
+            jobs = meshy_worker.Jobs(job, FakeServer(), sleep=clock.sleep)
+            job.stopped = True
+            with self.assertRaises(Stopped), meshy_runs.claim("same", jobs.pause):
+                self.fail("claimed a record in use")
+            self.assertEqual(clock.now, 0)
+
+    def test_the_client_stops_retrying_when_the_run_is_stopped(self):
+        job = FakeJob({})
+        jobs = meshy_worker.Jobs(job, sleep=lambda s: None)
+        jobs.client._token, jobs.client._initialized = "t", True
+        posts = []
+
+        def http(*args, **kwargs):
+            posts.append(1)
+            job.stopped = True
+            return 502, {}, b""
+
+        with mock.patch.object(meshy_auth, "http", http), self.assertRaises(Stopped):
+            jobs.client.call("get_task", {"task_id": "T1"})
+        self.assertEqual(len(posts), 1)
+
+    def test_picking_a_task_up_does_not_keep_it_longer(self):
+        day, now = 24 * 3600, [1_000_000_000.0]
+        refused = meshy_mcp.ToolError("download_model: Please upgrade plan to download models")
+        server = FakeServer({"download_model": [refused] * 3})
+        with mock.patch.object(meshy_runs.time, "time", lambda: now[0]):
+            for _ in range(3):
+                with self.assertRaisesRegex(RuntimeError, "To make a different one instead, change a setting"):
+                    self.run_on(server, "image")
+                now[0] += 14 * day
+            self.assertEqual(server.made, 1)
+            self.assertEqual(self.run_on(server, "image")["task_id"], "image_to_3d-2")  # 42 days on
+
+    def two_steps(self):
+        """Each card of two paid steps: its settings, its tools and what the second one costs."""
+        motion = {"mesh": self.rigged(), "source": "motion", "motion_prompt": "a person waves"}
+        return (("text", {"prompt": "a chest"}, "text_to_3d_preview", "text_to_3d_refine", 10),
+                ("animate", motion, "text_to_motion", "animate_model", 3))
+
+    def test_a_second_step_without_credits_says_the_first_is_kept(self):
+        for kind, fields, first, second, price in self.two_steps():
+            server = FakeServer({second: [meshy_mcp.ToolError(f"{second}: Not enough Meshy credits." + FREED)]})
+            original = server.call
+
+            def call(name, arguments):
+                if name == second:
+                    server.balance = 1
+                return original(name, arguments)
+
+            server.call = call
+            for _ in range(2):  # refused by Meshy, then by the check before the resumed run's first create
+                with self.assertRaises(ValueError) as caught:
+                    self.run_on(server, kind, fields)
+                self.assertRegex(str(caught.exception), f"^The next step costs {price} credits and the Meshy balance is "
+                                                        "1. What is already made is kept")
+                self.assertNotIn("Nothing was started", str(caught.exception))
+            server.call, server.balance = original, price
+            self.run_on(server, kind, fields)
+            self.assertEqual((len(server.ids(first)), len(server.ids(second))), (1, 2), kind)
+
+    def test_a_finished_second_step_does_not_need_the_first_one_any_more(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            server = FakeServer()
+            self.assertEqual(self.stopped_when(server, "download_model", kind, fields), ["download_model"])
+            server.deleted.add(f"{first}-1")
+            self.assertEqual((self.run_on(server, kind, fields)["task_id"], server.made), (f"{second}-2", 2), kind)
+
+    def test_a_second_step_whose_answer_was_lost_is_asked_about_first(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            lost = [meshy_mcp.NetworkError("lost")] * meshy_worker.CREATE_TRIES
+            server = FakeServer({second: lost + [meshy_mcp.ToolError(f"{second}: Task not found.")]})
+            with self.assertRaisesRegex(RuntimeError, "has not confirmed"):
+                self.run_on(server, kind, fields)
+            server.deleted.add(f"{first}-1")  # so the second never started, and both are made anew
+            self.assertEqual((self.run_on(server, kind, fields)["task_id"], server.made), (f"{second}-3", 3), kind)
+
+    def test_only_the_step_that_is_gone_is_made_again(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            server = FakeServer()
+            self.stopped_when(server, "download_model", kind, fields)
+            server.deleted.add(f"{second}-2")
+            self.run_on(server, kind, fields)
+            self.assertEqual((len(server.ids(first)), len(server.ids(second))), (1, 2), kind)
+
     def test_a_short_balance_stops_before_anything_is_sent(self):
         back = self.root / "back.png"
         back.write_bytes(b"\x89PNG back")
@@ -889,12 +1109,12 @@ class McpClientTests(unittest.TestCase):
         self.assertEqual(shown({**FREE, "extra_left": 2}), head + " · 2 extra downloads left")
 
     def test_a_server_that_keeps_failing_counts_as_an_outage(self):
-        client = meshy_mcp.Client()
+        client = meshy_mcp.Client(pause=lambda s: None)
         client._initialized = True
         for status in (429, 500, 502, 503, 504):
             http = mock.Mock(return_value=(status, {}, b"<html>"))
             with mock.patch.object(meshy_auth, "access_token", return_value="t"), \
-                    mock.patch.object(meshy_auth, "http", http), mock.patch.object(meshy_mcp.time, "sleep"):
+                    mock.patch.object(meshy_auth, "http", http):
                 with self.assertRaisesRegex(meshy_mcp.NetworkError, f"HTTP {status}"):
                     client.call("get_task", {"task_id": "t"})
             self.assertEqual(http.call_count, meshy_mcp.MAX_RETRIES + 1)
