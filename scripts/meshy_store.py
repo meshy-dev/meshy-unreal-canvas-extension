@@ -133,6 +133,35 @@ def clear() -> None:
     _delete_raw()
 
 
+def try_lock(handle) -> bool:
+    """Lock an open file for this process, or return False while another holder has it. The system frees the lock when
+    the file closes or the process ends."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def unlock(handle) -> None:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def locked(wait=None, timeout: float = 120.0):
     """Hold the session lock across processes, so only one refresh runs at a time (Meshy rotates refresh tokens:
@@ -143,33 +172,14 @@ def locked(wait=None, timeout: float = 120.0):
     deadline = time.monotonic() + timeout
     told = False
     try:
-        while True:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise TimeoutError("Another Meshy sign-in is still running") from None
-                if wait and not told:
-                    wait("Waiting for another Meshy sign-in to finish")
-                    told = True
-                time.sleep(0.25)
+        while not try_lock(handle):
+            if time.monotonic() > deadline:
+                raise TimeoutError("Another Meshy sign-in is still running")
+            if wait and not told:
+                wait("Waiting for another Meshy sign-in to finish")
+                told = True
+            time.sleep(0.25)
         yield
     finally:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
+        unlock(handle)
         handle.close()
