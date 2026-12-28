@@ -265,41 +265,57 @@ def fingerprint(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _assets_dir() -> Path:
-    path = meshy_store.state_dir() / "assets"
+def _account_subdir(base: Path, account: str | None = None) -> Path:
+    account = meshy_auth.account_id() if account is None else account
+    path = base / hashlib.sha256(account.encode()).hexdigest()[:16] if account else base
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def remember(glb: Path, task_id: str) -> None:
+def _assets_dir(account: str | None = None) -> Path:
+    base = meshy_store.state_dir() / "assets"
+    base.mkdir(parents=True, exist_ok=True)
+    return _account_subdir(base, account)
+
+
+def remember(glb: Path, task_id: str, account: str | None = None) -> None:
     """Remember which Meshy task made a file, so Auto-Rig can name that task (rig_model takes a task id)."""
-    (_assets_dir() / fingerprint(glb)).write_text(task_id, encoding="utf-8")
+    (_assets_dir(account) / fingerprint(glb)).write_text(task_id, encoding="utf-8")
 
 
-def task_for(mesh: Path) -> str | None:
-    record = _assets_dir() / fingerprint(mesh)
-    return record.read_text(encoding="utf-8").strip() if record.is_file() else None
+def task_for(mesh: Path, account: str | None = None) -> str | None:
+    digest = fingerprint(mesh)
+    scoped = _assets_dir(account) / digest
+    if scoped.is_file():
+        return scoped.read_text(encoding="utf-8").strip()
+    # Read-only fallback for models saved by an earlier single-account release.
+    legacy = meshy_store.state_dir() / "assets" / digest
+    return legacy.read_text(encoding="utf-8").strip() if legacy.is_file() else None
 
 
-def _retakes_record(key: str) -> Path:
-    path = meshy_store.state_dir() / "retakes"
-    path.mkdir(parents=True, exist_ok=True)
-    return path / hashlib.sha256(key.encode()).hexdigest()
+def _retakes_record(key: str, account: str | None = None) -> Path:
+    base = meshy_store.state_dir() / "retakes"
+    base.mkdir(parents=True, exist_ok=True)
+    return _account_subdir(base, account) / hashlib.sha256(key.encode()).hexdigest()
 
 
-def retakes(key: str) -> int:
+def retakes(key: str, account: str | None = None) -> int:
     """How many takes of a repeatable operation ended failed or canceled."""
+    record = _retakes_record(key, account)
+    if not record.is_file():
+        legacy = meshy_store.state_dir() / "retakes" / hashlib.sha256(key.encode()).hexdigest()
+        record = legacy if legacy.is_file() else record
     try:
-        return int(_retakes_record(key).read_text(encoding="utf-8").strip())
+        return int(record.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return 0
 
 
-def note_failed_take(key: str, take: int) -> None:
+def note_failed_take(key: str, take: int, account: str | None = None) -> None:
     """Take ``take`` of a repeatable operation failed: the next run asks for the take after it. Never moves back, so a
     late report of an old failure does not skip a later take that succeeded."""
-    if retakes(key) <= take:
-        _retakes_record(key).write_text(str(take + 1), encoding="utf-8")
+    if retakes(key, account) <= take:
+        _retakes_record(key, account).write_text(str(take + 1), encoding="utf-8")
 
 
 def _trusted_download(url: str) -> str:
@@ -344,6 +360,7 @@ class Jobs:
         self.run: meshy_runs.Run | None = None
         self.costs: dict = {}  # paid tool -> its price in a get_balance answer
         self.checked = True
+        self.account_uncertain = False
 
     def tick(self, message: str, frac: float = 0.0) -> None:
         # Canvas 0.21 forwards only worker stages that carry a fraction, so every stage carries one.
@@ -359,11 +376,20 @@ class Jobs:
 
     # --- Meshy calls ---
 
+    def _account(self) -> tuple[str | None, bool]:
+        """The active account's local partition key, and whether a signed-in session lacks a confirmed identity."""
+        acct = meshy_auth.account_id()
+        if acct is None and isinstance(self.client, Client):
+            meshy_auth.access_token(self.tick, interactive=True)
+            acct = meshy_auth.account_id()
+        return acct, acct is None and meshy_auth.signed_in()
+
     @contextlib.contextmanager
     def paid_run(self, settings, files: list[Path], costs: dict, *, model: bool = True, repeatable: bool = False):
         """The record of a run that spends credits, kept until the run ends with its result (meshy_runs). ``costs``
         are its paid tools' prices; ``model``: it downloads a model, which a plan may not allow."""
-        key = json.dumps([settings, [fingerprint(path) for path in files]], sort_keys=True)
+        acct, self.account_uncertain = self._account()
+        key = json.dumps([acct or "", settings, [fingerprint(path) for path in files]], sort_keys=True)
 
         def pause(seconds: float) -> None:
             self.tick("Waiting for another run with these settings to end")
@@ -399,6 +425,9 @@ class Jobs:
     def check_credits(self, answer: dict) -> None:
         need = _total([price(answer) for tool, price in self.costs.items() if tool not in self.run.steps])
         balance = _price(answer, "balance")
+        if len(self.costs) > 1 and not self.run.steps and (need is None or balance is None):
+            raise RuntimeError("Could not confirm your Meshy balance and combined cost for both steps. Nothing was "
+                               "started: try again in a moment")
         if need is not None and balance is not None and balance < need:
             if self.run.steps:
                 raise ValueError(f"The next step costs {need} credits and the Meshy balance is {balance}. What is "
@@ -436,6 +465,7 @@ class Jobs:
             return None
         self.tick("Picking up what Meshy already started", start)
         try:
+            self.job.raise_if_cancelled()
             task_id = request.get("task_id") or self.send(tool, request["arguments"], earlier=True)
             self.run.save(tool, task_id=task_id)
             return self.wait(task_id, label, start, end)
@@ -474,9 +504,11 @@ class Jobs:
         answer that is lost, or that says the outcome is unknown, is asked for again. ``earlier``: the request is one
         an earlier run made."""
         for attempt in range(CREATE_TRIES):
+            self.job.raise_if_cancelled()
             if attempt:
                 self.tick("Reconnecting to Meshy")
                 self.pause(2 ** attempt)
+            self.job.raise_if_cancelled()
             try:
                 result = self.client.call(tool, arguments)
             except (*OUTAGES, URLError, OSError):
@@ -506,6 +538,10 @@ class Jobs:
     def refused(self, tool: str, error: ToolError, earlier: bool) -> Exception:
         """What to raise for a create Meshy refused, which started nothing."""
         text = str(error)
+        if earlier and self.account_uncertain:
+            return RuntimeError("Meshy refused a saved request while the account could not be confirmed. The local "
+                                "record is kept so nothing is charged twice: sign in again with the original Meshy "
+                                "account, then run this card again")
         self.drop(tool)
         if earlier and (NOTHING_MADE in text or NOT_FOUND in text or "upload" in text):
             return Gone(_reason(error))  # it never started, and what it names may be gone since: ask anew
@@ -560,6 +596,11 @@ class Jobs:
                     self.waits = False  # the server does not take it just now: poll instead
                     continue
                 if NOT_FOUND in str(error):
+                    if self.account_uncertain:
+                        raise RuntimeError("Meshy did not find this task under the current sign-in, and the account "
+                                           "could not be confirmed. The local record is kept so nothing is charged "
+                                           "twice: sign in again with the original Meshy account, then run this card "
+                                           "again") from None
                     self.spent(task_id)
                     raise (Gone if first else RuntimeError)(
                         "Meshy no longer has this task: it was deleted, or never started. Run this card again to make "
@@ -625,6 +666,10 @@ class Jobs:
             link = self.patient("download_model", arguments, 0.96)
         except ToolError as error:
             if NOT_FOUND in str(error):
+                if self.account_uncertain:
+                    raise RuntimeError("Meshy did not find this model under the current sign-in, and the account "
+                                       "could not be confirmed. The local record is kept so nothing is charged twice: "
+                                       "sign in again with the original Meshy account, then run this card again") from None
                 self.spent(task_id)
                 raise RuntimeError("The model is no longer in your Meshy account") from None
             raise RuntimeError(f"Meshy made the model but did not let it be downloaded: {_reason(error)} It is kept in "
@@ -949,7 +994,8 @@ class Jobs:
                 raise ValueError(f"{TEXTURE_MODELS[ai_model]} is made at 2K, 4K or 8K")
             arguments = {"ai_model": ai_model, "texture_prompt": prompt, "texture_resolution": resolution or None,
                          "enable_pbr": _flag(job.get("enable_pbr"), True)}
-        self.check_file(meshes[0], "model")
+        if not task_for(meshes[0]):
+            self.check_file(meshes[0], "model")
         for path in references:
             self.check_file(path, "image")
 

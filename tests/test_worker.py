@@ -2,6 +2,7 @@
 
     python -m unittest discover -s tests
 """
+import base64
 import io
 import json
 import struct
@@ -26,6 +27,11 @@ import meshy_worker  # noqa: E402
 def glb_bytes(payload=b"\0" * 8):
     body = b"JSON" + payload
     return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
+
+
+def fake_jwt(sub: str, token_id: str = "1") -> str:
+    enc = lambda obj: base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+    return f"{enc({'alg': 'RS256', 'typ': 'at+jwt'})}.{enc({'sub': sub, 'jti': token_id})}.sig"
 
 
 class FakeJob(dict):
@@ -432,6 +438,45 @@ class WorkerTests(WorkerCase):
         self.assertEqual((args["model_upload_id"], args["texture_prompt"], args["texture_resolution"]),
                          ("up-1", "mossy stone", "4k"))
         self.assertNotIn("task_id", args)
+
+    def test_retexture_skips_upload_size_limit_for_a_texturable_meshy_model(self):
+        big = self.root / "big-untextured.glb"
+        with big.open("wb") as stream:
+            stream.truncate(meshy_worker.MAX_BYTES["model"] + 1)
+        meshy_worker.remember(big, "task-big-1")
+        client = FakeClient()
+        original = client.call
+
+        def call(name, arguments):
+            answer = original(name, arguments)
+            if name == "get_task" and arguments.get("task_id") == "task-big-1":
+                answer["texturable"] = True
+            return answer
+
+        client.call = call
+        _, _, result = self.run_job("retexture", {"mesh": str(big), "texture_prompt": "gold"}, client=client)
+        self.assertEqual(result["task_id"], "task-texture_model")
+        self.assertEqual(client.args("texture_model")["task_id"], "task-big-1")
+        self.assertNotIn("create_upload", client.names())
+
+    def test_retexture_enforces_upload_size_limit_when_uploading_a_model(self):
+        foreign = self.root / "foreign-big.glb"
+        with foreign.open("wb") as stream:
+            stream.truncate(meshy_worker.MAX_BYTES["model"] + 1)
+        client = FakeClient()
+        with self.assertRaisesRegex(ValueError, "104 MB limit"):
+            self.run_job("retexture", {"mesh": str(foreign), "texture_prompt": "wood"}, client=client)
+        self.assertEqual(client.names(), [])
+
+        known = self.root / "known-textured-big.glb"
+        with known.open("wb") as stream:
+            stream.truncate(meshy_worker.MAX_BYTES["model"] + 1)
+        meshy_worker.remember(known, "task-known-big")
+        client = FakeClient()
+        with self.assertRaisesRegex(ValueError, "104 MB limit"):
+            self.run_job("retexture", {"mesh": str(known), "texture_prompt": "wood"}, client=client)
+        self.assertNotIn("create_upload", client.names())
+        self.assertNotIn("texture_model", client.names())
 
     def test_retexture_n1_needs_a_reference_picture(self):
         with self.assertRaisesRegex(ValueError, "reference picture"):
@@ -976,6 +1021,20 @@ class RecoveryTests(WorkerCase):
         self.run_on(server, "image")
         self.assertEqual((len(server.ids("image_to_3d")), len(set(server.ids("image_to_3d"))), server.made), (2, 1, 1))
 
+    def test_a_stopped_rerun_does_not_replay_an_unanswered_create(self):
+        lost = [meshy_mcp.NetworkError("lost")] * meshy_worker.CREATE_TRIES
+        server = FakeServer({"text_to_3d_preview": lost})
+        with self.assertRaisesRegex(RuntimeError, "has not confirmed"):
+            self.run_on(server, "text")
+        server.script = {}
+        calls_before = len(server.calls)
+        job = FakeJob({"out_dir": str(self.root / "stopped-rerun"), **self.fields("text")})
+        job.stopped = True
+        with self.assertRaises(Stopped):
+            meshy_worker.Jobs(job, server, sleep=lambda s: None, opener=self.opener).text()
+        self.assertEqual((len(server.calls), server.made), (calls_before, 0))
+        self.assertEqual((self.run_on(server, "text")["task_id"], server.made), ("text_to_3d_preview-1", 1))
+
     def overlap(self, ends_after):
         """Run a card, stop it while Meshy holds its get_task call, and run it again; that call returns once the
         second run has slept ``ends_after`` seconds. The second run's result, its server and its clock."""
@@ -1142,6 +1201,134 @@ class RecoveryTests(WorkerCase):
         server = FakeServer({"get_balance": [meshy_mcp.ToolError("get_balance: " + UNAVAILABLE)]})
         self.run_on(server, "image")
         self.assertEqual(server.made, 1)
+
+    def test_fresh_multi_step_run_stops_when_balance_cannot_be_read(self):
+        for kind, fields, first, _, _ in self.two_steps():
+            for bad in (meshy_mcp.NetworkError("down"), {"balance": None, "prices": {}, "other_prices": {}}):
+                server = FakeServer({"get_balance": [bad]})
+                with self.assertRaisesRegex(RuntimeError, "Could not confirm.*balance|try again"):
+                    self.run_on(server, kind, fields)
+                self.assertEqual((len(server.ids(first)), server.made), (0, 0), (kind, bad))
+
+    def test_resumed_multi_step_run_continues_when_balance_cannot_be_read(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            server = FakeServer()
+            self.stopped_when(server, first, kind, fields)
+            self.assertEqual(len(server.ids(first)), 1, kind)
+            server.script = {"get_balance": [meshy_mcp.NetworkError("down")]}
+            result = self.run_on(server, kind, fields)
+            self.assertEqual((result["task_id"], len(server.ids(first)), len(server.ids(second))),
+                             (f"{second}-2", 1, 1), kind)
+
+    def _session_store(self):
+        saved = {}
+        patches = [
+            mock.patch.object(meshy_store, "load", lambda: dict(saved)),
+            mock.patch.object(meshy_store, "save", lambda s: (saved.clear(), saved.update(s))),
+            mock.patch.object(meshy_store, "clear", lambda: saved.clear()),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return saved
+
+    def _sign_in_fake(self, user_id: str, token_id: str = "1", *, include_user_id: bool = True,
+                      raw_token: str | None = None):
+        server = {"resource": meshy_auth.RESOURCE, "issuer": "https://api.meshy.ai",
+                  "token_endpoint": "https://api.meshy.ai/oauth/token", "revocation_endpoint": None,
+                  "authorization_endpoint": "https://api.meshy.ai/oauth/authorize"}
+        tokens = {"access_token": raw_token if raw_token is not None else fake_jwt(user_id, token_id),
+                  "refresh_token": f"rt-{user_id}-{token_id}", "expires_in": 900}
+        if include_user_id:
+            tokens["user_id"] = user_id
+        meshy_auth._save(server, meshy_auth.CLIENT, tokens)
+
+    def test_account_switch_isolates_paid_runs_and_preserves_original_record(self):
+        self._session_store()
+        self._sign_in_fake("acct-a", "1")
+        server_a = FakeServer()
+        server_a.made = 99  # account A creates text_to_3d_preview-100
+        fields = {"prompt": "castle", "should_texture": False}
+        self.stopped_when(server_a, "get_task", "text", fields)
+        self.assertEqual(server_a.made, 100)
+
+        # Switch to account B: account A's task id does not exist in B's account, and B must not load or discard it.
+        meshy_auth.sign_out()
+        self._sign_in_fake("acct-b", "1")
+        server_b = FakeServer()
+        server_b.deleted.add("text_to_3d_preview-100")
+        res_b = self.run_on(server_b, "text", fields)
+        self.assertEqual((res_b["task_id"], server_b.made), ("text_to_3d_preview-1", 1))
+        self.assertNotIn("text_to_3d_preview-100", [a.get("task_id") for _, a in server_b.calls])
+
+        # Switch back to account A (with a refreshed token): still resumes A's original task.
+        meshy_auth.sign_out()
+        self._sign_in_fake("acct-a", "2", include_user_id=False)
+        res_a = self.run_on(server_a, "text", fields)
+        self.assertEqual((res_a["task_id"], server_a.made), ("text_to_3d_preview-100", 100))
+
+    def test_same_account_token_refresh_keeps_recovery_key(self):
+        saved = self._session_store()
+        self._sign_in_fake("acct-a", "1")
+        server = FakeServer()
+        self.stopped_when(server, "get_task", "image")
+        # Simulate rotating refresh for the same account without repeating user_id in response.
+        meshy_auth._save(saved, meshy_auth.CLIENT,
+                         {"access_token": fake_jwt("acct-a", "2"), "refresh_token": "rt-a-2", "expires_in": 900},
+                         previous=dict(saved))
+        result = self.run_on(server, "image")
+        self.assertEqual((result["task_id"], server.made), ("image_to_3d-1", 1))
+
+    def test_api_key_switch_isolates_runs_without_storing_plaintext_key(self):
+        self._session_store()
+        secret_a, secret_b = "msy_fake_secret_account_a_123456", "msy_fake_secret_account_b_654321"
+        fields = {"prompt": "lantern", "should_texture": False}
+        server_a, server_b = FakeServer(), FakeServer()
+        with mock.patch.dict("os.environ", {"MESHY_API_KEY": secret_a}):
+            self.stopped_when(server_a, "get_task", "text", fields)
+        for path in (self.root / "state").rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret_a.encode(), path.read_bytes())
+        with mock.patch.dict("os.environ", {"MESHY_API_KEY": secret_b}):
+            res_b = self.run_on(server_b, "text", fields)
+            self.assertEqual((res_b["task_id"], server_b.made), ("text_to_3d_preview-1", 1))
+        with mock.patch.dict("os.environ", {"MESHY_API_KEY": secret_a}):
+            res_a = self.run_on(server_a, "text", fields)
+            self.assertEqual((res_a["task_id"], server_a.made), ("text_to_3d_preview-1", 1))
+
+    def test_account_switch_isolates_assets_and_retakes(self):
+        self._session_store()
+        mesh = self.root / "shared.glb"
+        mesh.write_bytes(glb_bytes(b"shared-mesh"))
+        self._sign_in_fake("acct-a", "1")
+        meshy_worker.remember(mesh, "task-a-1")
+        meshy_worker.note_failed_take("remesh-k", 0)
+        self.assertEqual((meshy_worker.task_for(mesh), meshy_worker.retakes("remesh-k")), ("task-a-1", 1))
+
+        meshy_auth.sign_out()
+        self._sign_in_fake("acct-b", "1")
+        self.assertEqual((meshy_worker.task_for(mesh), meshy_worker.retakes("remesh-k")), (None, 0))
+
+        meshy_auth.sign_out()
+        self._sign_in_fake("acct-a", "2")
+        self.assertEqual((meshy_worker.task_for(mesh), meshy_worker.retakes("remesh-k")), ("task-a-1", 1))
+
+    def test_uncertain_account_identity_does_not_drop_record_or_recharge(self):
+        self._session_store()
+        self._sign_in_fake("acct-opaque", "1", include_user_id=False, raw_token="opaque-token-no-sub")
+        server = FakeServer()
+        fields = {"prompt": "pillar", "should_texture": False}
+        self.stopped_when(server, "get_task", "text", fields)
+        self.assertEqual(server.made, 1)
+        # Task not found while account identity is uncertain: must not silently drop or auto-create a new paid task.
+        server.deleted.add("text_to_3d_preview-1")
+        with self.assertRaisesRegex(RuntimeError, "account|sign in|kept"):
+            self.run_on(server, "text", fields)
+        self.assertEqual(server.made, 1)
+        # Record is still intact if the task becomes visible again.
+        server.deleted.clear()
+        res = self.run_on(server, "text", fields)
+        self.assertEqual((res["task_id"], server.made), ("text_to_3d_preview-1", 1))
 
     def test_a_repeatable_step_says_what_it_costs_when_credits_run_out(self):
         for kind, fields, tool in self.repeatable():

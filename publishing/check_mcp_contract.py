@@ -150,7 +150,10 @@ class Recorder:
         if name == "download_model":
             return {"url": f"https://assets.meshy.ai/{arguments['task_id']}/model.glb"}
         if name == "get_balance":
-            return {"balance": 1000}
+            return {"balance": 1000, "prices": {
+                "text_to_3d_refine": 10, "geometry_resolution": {"2k": 5, "4k": 5},
+                "geometry": {m: 20 for m in meshy_worker.GEOMETRY_MODELS},
+                "texture": {m: {"2k": 10, "4k": 10, "8k": 15} for m in meshy_worker.TEXTURE_MODELS}}}
         return {"task_id": f"task-{name}-{len(self.calls)}", "task_type": name, "status": "CREATED"}
 
 

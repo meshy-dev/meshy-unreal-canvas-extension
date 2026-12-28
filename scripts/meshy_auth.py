@@ -110,6 +110,20 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
+def _jwt_subject(token: str | None) -> str:
+    """Read the ``sub`` claim of a JWT for local record partitioning only (never for authorization)."""
+    if not isinstance(token, str) or token.count(".") != 2:
+        return ""
+    part = token.split(".")[1]
+    try:
+        raw = base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+        claims = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    sub = claims.get("sub") if isinstance(claims, dict) else None
+    return sub.strip() if isinstance(sub, str) else ""
+
+
 class _Callback(BaseHTTPRequestHandler):
     result: dict | None = None
     done: threading.Event
@@ -222,8 +236,26 @@ def _save(server: dict, client: dict | None, tokens: dict | None, previous: dict
         refresh = tokens.get("refresh_token") or (previous or {}).get("refresh_token")
         if refresh:
             session["refresh_token"] = refresh
+        user_id = tokens.get("user_id") or _jwt_subject(tokens.get("access_token")) or (previous or {}).get("user_id")
+        if isinstance(user_id, str) and user_id.strip():
+            session["user_id"] = user_id.strip()
     meshy_store.save(session)
     return session
+
+
+def account_id(session: dict | None = None) -> str | None:
+    """A stable local partition key for the active Meshy account (never a plaintext secret, never used for
+    authorization). Returns None when no account identity can be confirmed."""
+    key = os.environ.get("MESHY_API_KEY")
+    if key:
+        digest = hashlib.sha256(f"{RESOURCE}\0{key}".encode()).hexdigest()
+        return f"key:{digest}"
+    session = meshy_store.load() if session is None else session
+    uid = session.get("user_id") or _jwt_subject(session.get("access_token"))
+    if isinstance(uid, str) and uid.strip():
+        resource = session.get("resource") or RESOURCE
+        return f"user:{resource}:{uid.strip()}"
+    return None
 
 
 def signed_in(session: dict | None = None) -> bool:
@@ -270,7 +302,7 @@ def access_token(tick, *, rejected: str | None = None, interactive: bool = True)
             if status in (429, 503) or status >= 500:
                 raise TransientAuthError("Meshy could not refresh the sign-in just now; try again")
             error = _oauth_error(status, payload)
-            for key_name in ("access_token", "refresh_token", "expires_at"):
+            for key_name in ("access_token", "refresh_token", "expires_at", "user_id"):
                 session.pop(key_name, None)
             if error == "invalid_client":
                 session.pop("client_id", None)
@@ -292,7 +324,7 @@ def sign_out() -> bool:
             except (URLError, OSError, TimeoutError):
                 pass
         had = bool(token)
-        for key_name in ("access_token", "refresh_token", "expires_at"):
+        for key_name in ("access_token", "refresh_token", "expires_at", "user_id"):
             session.pop(key_name, None)
         if session:
             meshy_store.save(session)
