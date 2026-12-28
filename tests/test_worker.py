@@ -11,6 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -894,6 +895,81 @@ class RecoveryTests(WorkerCase):
         self.assertEqual(self.stopped_when(server, "create_upload"), ["create_upload"])
         self.assertEqual(server.made, 0)
 
+    def test_a_run_stopped_during_balance_check_skips_uploads(self):
+        server = FakeServer()
+        self.assertEqual(self.stopped_when(server, "get_balance"), ["get_balance"])
+        self.assertEqual([r.get_method() for r in self.opened], [])
+        self.assertEqual(server.made, 0)
+
+    def test_a_run_stopped_before_download_makes_no_http_get(self):
+        server = FakeServer(states={"text_to_image-1": [("SUCCEEDED", 100)]})
+        self.assertEqual(self.stopped_when(server, "get_task", "imagegen"), ["get_task"])
+        self.assertEqual([r for r in self.opened if r.get_method() == "GET"], [])
+        self.assertEqual((self.run_on(server, "imagegen")["task_id"], server.made), ("text_to_image-1", 1))
+
+        self.opened.clear()
+        server = FakeServer()
+        self.assertEqual(self.stopped_when(server, "download_model", "image"), ["download_model"])
+        self.assertEqual([r for r in self.opened if r.get_method() == "GET"], [])
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
+    def test_a_run_stopped_during_an_empty_download_keeps_its_task(self):
+        server, opener = FakeServer(), self.opener
+        self.stopped_when(server, "get_task", "image")  # leaves a paid task for the resumed run
+
+        def empty_on_stop(request, timeout=None):
+            if request.get_method() == "GET":
+                self.job.stopped = True
+                return FakeResponse(b"")
+            return opener(request, timeout)
+
+        self.opener = empty_on_stop
+        try:
+            with self.assertRaises(Stopped):
+                self.run_on(server, "image")
+        finally:
+            self.opener = opener
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
+    def test_a_run_stopped_during_download_retry_makes_no_further_get(self):
+        server, opener, gets = FakeServer(), self.opener, []
+
+        def fail_and_stop(request, timeout=None):
+            if request.get_method() == "GET":
+                gets.append(request.full_url)
+                self.job.stopped = True
+                raise URLError("reset")
+            return opener(request, timeout)
+
+        self.opener = fail_and_stop
+        try:
+            with self.assertRaises(Stopped):
+                self.run_on(server, "image")
+        finally:
+            self.opener = opener
+        self.assertEqual(len(gets), 1)
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
+        # Stop on the last retry attempt also cancels instead of reporting a network error.
+        server, gets = FakeServer(), []
+
+        def stop_on_last_attempt(request, timeout=None):
+            if request.get_method() == "GET":
+                gets.append(request.full_url)
+                if len(gets) == 4:
+                    self.job.stopped = True
+                raise URLError("reset")
+            return opener(request, timeout)
+
+        self.opener = stop_on_last_attempt
+        try:
+            with self.assertRaises(Stopped):
+                self.run_on(server, "image")
+        finally:
+            self.opener = opener
+        self.assertEqual(len(gets), 4)
+        self.assertEqual((self.run_on(server, "image")["task_id"], server.made), ("image_to_3d-1", 1))
+
     def test_a_run_stopped_during_its_create_asks_about_the_same_request(self):
         server = FakeServer({"image_to_3d": [meshy_mcp.NetworkError("lost")]})
         self.assertEqual(self.stopped_when(server, "image_to_3d"), ["image_to_3d"])
@@ -1107,6 +1183,29 @@ class McpClientTests(unittest.TestCase):
         # The Free plan's count for the period does not say whether a model made here can be saved.
         self.assertEqual(shown(FREE), head + " · Saving a model may need a paid plan or extra downloads")
         self.assertEqual(shown({**FREE, "extra_left": 2}), head + " · 2 extra downloads left")
+
+    def test_status_stops_retrying_when_the_run_is_stopped(self):
+        job, clock, posts = FakeJob({}), Clock(), []
+        jobs = meshy_worker.Jobs(job, sleep=clock.sleep)
+
+        def fake_http(method, url, **kwargs):
+            sent = kwargs["body"]
+            if sent.get("method") == "initialize":
+                return 200, {"content-type": "application/json"}, json.dumps({
+                    "jsonrpc": "2.0", "id": sent["id"], "result": {"protocolVersion": meshy_mcp.PROTOCOL_VERSION}}).encode()
+            if sent.get("method") == "notifications/initialized":
+                return 202, {}, b""
+            posts.append(sent.get("method"))
+            job.stopped = True
+            return 429, {"retry-after": "30"}, b""
+
+        with mock.patch.object(meshy_auth, "signed_in", return_value=True), \
+                mock.patch.object(meshy_auth, "access_token", return_value="t"), \
+                mock.patch.object(meshy_auth, "http", fake_http), \
+                mock.patch.object(meshy_mcp.time, "sleep", side_effect=AssertionError("uninterruptible sleep")), \
+                self.assertRaises(Stopped):
+            jobs.status()
+        self.assertEqual((posts, clock.now), (["tools/call"], 0.0))
 
     def test_a_server_that_keeps_failing_counts_as_an_outage(self):
         client = meshy_mcp.Client(pause=lambda s: None)

@@ -414,6 +414,7 @@ class Jobs:
         if task:
             return task
         self.check_first()
+        self.job.raise_if_cancelled()
         arguments = {**arguments, **(uploads() if uploads else {})}
         for last in (False, True):
             self.tick(f"Starting Meshy {label.lower()}", start)
@@ -644,6 +645,7 @@ class Jobs:
             raise
 
     def _fetch(self, url: str, name: str, check) -> Path:
+        self.job.raise_if_cancelled()
         url = _trusted_download(url)
         out = Path(self.job["out_dir"])
         out.mkdir(parents=True, exist_ok=True)
@@ -651,14 +653,17 @@ class Jobs:
         part = dest.with_suffix(".part")
         try:
             for attempt in range(4):
+                self.job.raise_if_cancelled()
                 try:
                     with self.opener(Request(url, headers={"User-Agent": meshy_auth.USER_AGENT}), timeout=120) \
                             as response, part.open("wb") as file:
                         while block := response.read(1 << 20):
                             self.job.raise_if_cancelled()
                             file.write(block)
+                    self.job.raise_if_cancelled()
                     break
                 except (URLError, OSError, TimeoutError):
+                    self.job.raise_if_cancelled()
                     if attempt == 3:
                         raise NetworkError("Could not download the result from Meshy. Run this card again to download "
                                            "it without paying for it again") from None
@@ -980,7 +985,7 @@ class Jobs:
     def status(self) -> dict:
         if not meshy_auth.signed_in():
             return {"text": "Sign-in required: run the Meshy Sign In card"}
-        client = Client(self.tick, interactive=False)
+        client = Client(self.tick, interactive=False, pause=self.pause)
         try:
             answer = client.call("get_balance", {})
         except meshy_auth.SignInRequired:
