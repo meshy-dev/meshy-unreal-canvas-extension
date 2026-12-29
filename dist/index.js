@@ -206,8 +206,8 @@ function ephemeralWorkerFields(intent) {
   };
 }
 
-async function runTaskListJob(params, canvasId, nodeId) {
-  const { payload } = await runWorkerJob("meshy-canvas-runs", { params }, { canvasId, nodeId });
+async function runTaskListJob(params, canvasId, nodeId, signal) {
+  const { payload } = await runWorkerJob("meshy-canvas-runs", { params }, { canvasId, nodeId, signal });
   try {
     return JSON.parse(payload);
   } catch {
@@ -822,14 +822,20 @@ registerNodeKind({
       const result = await runWorkerJob("meshy-canvas-recover", {
         params: ephemeralWorkerFields(intent),
       }, { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
-      const out = {};
-      if (result.mesh) out.outputFilePaths = { "output.glb": result.mesh };
-      else if (result.image) {
-        const name = String(result.image).split(/[\\/]/).pop() || "output.png";
-        out.outputFilePaths = { [name]: result.image };
+      const { asset, receipt, text } = result ?? {};
+      const image = typeof receipt === "string" && /^image:[a-f0-9]{64}$/.test(receipt);
+      const mesh = typeof receipt === "string" && /^mesh:[a-f0-9]{64}$/.test(receipt);
+      const name = typeof asset === "string" ? asset.split(/[\\/]/).pop() : "";
+      if (typeof text !== "string" || !text.trim() || !name ||
+          !(mesh && /\.glb$/i.test(name) || image && /\.(png|jpe?g|webp)$/i.test(name))) {
+        throw new Error("Meshy returned invalid recovered output. Refresh and retry the saved task.");
       }
-      if (result.text) out.outputValues = { text: result.text };
-      if (!out.outputFilePaths && !out.outputValues) throw new Error("Meshy returned no recovered output.");
+      const out = { outputFilePaths: { [mesh ? "output.glb" : name]: asset }, outputValues: { text } };
+      if (signal?.aborted) throw new Error("Meshy recovery stopped before delivery.");
+      const ack = await runTaskListJob({
+        delivered_id: intent.recoveryId, delivery_receipt: receipt,
+      }, canvasId, node.id, signal);
+      if (ack?.delivered !== true) throw new Error("Could not confirm Meshy recovery. Retry the selected task.");
       clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
       return out;
     },

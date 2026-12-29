@@ -33,6 +33,7 @@ let activeSite = "https://mcp.meshy.ai/mcp";
 let stopOnTool = "";
 let forceCreateOutcome = "";
 let runCounter = 0;
+let recoveryFault = "";
 
 function renderTemplate(template, params, inputs) {
   if (typeof template !== "string") return template;
@@ -156,9 +157,10 @@ with mock.patch.object(meshy_store, "state_dir", return_value=Path(cfg["state_di
   const raw = execFileSync("python3", ["-c", py], { input: JSON.stringify(payload), encoding: "utf8" });
   const parsed = JSON.parse(raw.trim());
   if (!parsed.ok) throw new Error(parsed.error);
+  if (kind === "recover" && recoveryFault === "reject") throw new Error("Bridge rejected the result");
   const mapped = {};
   for (const [outKey, workerKey] of Object.entries(schema.transport.outputs || {})) {
-    if (kind === "runs") {
+    if (kind === "runs" || kind === "recover") {
       const value = parsed.result[workerKey];
       if (value == null || value === "" || (Array.isArray(value) && !value.length)) {
         throw new Error(`no value for output ${outKey} (path ${workerKey})`);
@@ -166,6 +168,10 @@ with mock.patch.object(meshy_store, "state_dir", return_value=Path(cfg["state_di
     }
     if (workerKey in parsed.result) mapped[outKey] = parsed.result[workerKey];
   }
+  if (kind === "recover" && recoveryFault === "empty") return {};
+  if (kind === "recover" && recoveryFault === "text") return { text: "Recovered" };
+  if (kind === "recover" && recoveryFault === "wrongType") return { ...mapped, asset: "wrong.png" };
+  if (kind === "recover" && recoveryFault === "array") return { ...mapped, asset: [mapped.asset] };
   return mapped;
 }
 
@@ -493,6 +499,22 @@ try {
   const listedOpts = findRowControl(rTree, "recovery_record_id").props.options.filter((o) => o.value);
   assert.equal(listedOpts.length, 8, `Expected all 8 unfinished tasks listed, got ${listedOpts.length}`);
 
+  // The worker finished downloading but the bridge rejected or corrupted its reply.
+  const preview = listedOpts.find((o) => o.label.startsWith("Text to 3D"));
+  const selectPreview = () => findRowControl(recMount.render({ node: recNode, canvasId: "c-recover" }),
+    "recovery_record_id").props.onChange(preview.value);
+  const fetchPreview = () => recoverDef.adapter.run({ node: recNode, inputs: {}, canvasId: "c-recover" });
+  before = getCreates();
+  for (recoveryFault of ["reject", "empty", "text", "array", "wrongType"]) {
+    selectPreview();
+    await assert.rejects(fetchPreview, /Bridge rejected|invalid recovered output/);
+    await findRowControl(rTree, "refresh").props.onClick();
+    rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
+    assert.ok(findRowControl(rTree, "recovery_record_id").props.options.some(o => o.value === preview.value),
+      "A rejected download must still be selectable after Refresh");
+    assert.equal(getCreates(), before);
+  }
+  recoveryFault = "";
   const recoveredKinds = [];
   for (const opt of listedOpts) {
     rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
@@ -506,8 +528,14 @@ try {
       rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
       findRowControl(rTree, "allow_next_paid_step").props.onChange(true);
       before = getCreates();
-      const animOut = await recoverDef.adapter.run({ node: recNode, inputs: {}, canvasId: "c-recover" });
+      recoveryFault = "reject";
+      await assert.rejects(() => recoverDef.adapter.run({ node: recNode, inputs: {}, canvasId: "c-recover" }),
+        /Bridge rejected/);
       counters.explicit_approved_next_step_creates += getCreates() - before;
+      recoveryFault = "";
+      before = getCreates();
+      const animOut = await recoverDef.adapter.run({ node: recNode, inputs: {}, canvasId: "c-recover" });
+      assert.equal(getCreates(), before, "Retry must reuse the approved animation task");
       assert.ok(fs.existsSync(animOut.outputFilePaths["output.glb"]), "Animate recovered GLB must exist");
       recoveredKinds.push("animate");
     } else if (opt.label.startsWith("Text to 3D")) {
@@ -516,6 +544,14 @@ try {
       const textOut = await recoverDef.adapter.run({ node: recNode, inputs: {}, canvasId: "c-recover" });
       counters.recovery_creates += getCreates() - before;
       assert.ok(fs.existsSync(textOut.outputFilePaths["output.glb"]), "Text recovered preview GLB must exist");
+      assert.ok(textOut.outputValues.text);
+      // Even if the consumer drops the adapter result, the still-mounted menu can fetch it again.
+      assert.ok(!JSON.parse(callPythonWorker("meshy-canvas-runs").payload).runs.some(r => r.id === opt.value));
+      selectPreview();
+      const retry = await fetchPreview();
+      assert.equal(retry.outputValues.text, textOut.outputValues.text);
+      assert.ok(fs.existsSync(retry.outputFilePaths["output.glb"]));
+      assert.equal(getCreates(), before);
       recoveredKinds.push("text");
     } else if (opt.label.startsWith("Image ·") || opt.label.includes("all8-img")) {
       before = getCreates();

@@ -259,14 +259,21 @@ class RecoveryPolicyCase(unittest.TestCase):
             return FakeResponse(glb_bytes(request.full_url.encode()))
         return FakeResponse(b"\x89PNG\r\n\x1a\nrecovered-image")
 
-    def run_job(self, kind: str, fields: dict, server: CountingServer | None = None, *, clock: Clock | None = None):
+    def run_job(self, kind: str, fields: dict, server: CountingServer | None = None, *,
+                clock: Clock | None = None, acknowledge=True):
         self.runs += 1
         job = FakeJob({"job_id": f"job-{self.runs}", "out_dir": str(self.root / f"out-{self.runs}"), **fields})
         self.last_job = job
         server = server or CountingServer()
         clock = clock or Clock()
         jobs = meshy_worker.Jobs(job, server, sleep=clock.sleep, opener=self.opener, clock=clock)
-        return getattr(jobs, kind)(), job, server
+        result = getattr(jobs, kind)()
+        if kind == "recover" and acknowledge:
+            self.assertTrue(Path(result["asset_path"]).is_file())
+            ack, _, _ = self.run_job("runs", {"delivered_id": fields["recovery_id"],
+                                              "delivery_receipt": result["receipt"]}, server)
+            self.assertTrue(json.loads(ack["payload"])["delivered"])
+        return result, job, server
 
     def stop_on(self, server: CountingServer, tool: str, kind: str, fields: dict):
         original = server.call
@@ -813,6 +820,63 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         with self.assertRaisesRegex(RuntimeError, "workspace|not confirmed|unknown"):
             self.run_job("text", fields, server)
         self.assertEqual(server.create_count(), 1)
+
+    def test_recovery_ack_and_explicit_retry_are_scoped_and_never_start_a_paid_step(self):
+        server = CountingServer()
+        self.stop_on(server, "get_task", "text", {"prompt": "vase", "should_texture": True})
+        rid = self.list_runs()[0]["id"]
+        server.calls.clear()
+        output, _, _ = self.run_job("recover", {"recovery_id": rid}, server, acknowledge=False)
+        self.assertEqual([r["id"] for r in self.list_runs()], [rid])
+        ack = {"delivered_id": rid, "delivery_receipt": output["receipt"]}
+        server.calls.clear()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.run_job("runs", {**ack, "delivery_receipt": "wrong"}, server)
+        self.sign_in("acct-b")
+        with self.assertRaises(ValueError):
+            self.run_job("runs", ack, server)
+        self.sign_in("acct-a")
+        self.assertEqual([r["id"] for r in self.list_runs()], [rid])
+        self.run_job("runs", ack, server)
+        self.assertEqual(self.list_runs(), [])
+        with mock.patch.object(meshy_runs, "_new_record_id", return_value=rid):
+            with self.assertRaisesRegex(RuntimeError, "local ID"):
+                self.run_job("text", {"prompt": "new", "should_texture": False}, server)
+        with self.assertRaisesRegex(ValueError, "already downloaded"):
+            self.run_job("recover", {"recovery_id": rid, "allow_next_paid_step": True,
+                                     "next_step_record_id": rid, "next_step_token": "unused"}, server)
+        self.assertEqual(server.calls, [])
+        for account, site in (("acct-b", "https://mcp.meshy.ai/mcp"), ("acct-a", "https://mcp.meshy.cn/mcp")):
+            self.sign_in(account, site=site)
+            other = CountingServer(resource=site)
+            with self.assertRaises(ValueError):
+                self.run_job("recover", {"recovery_id": rid}, other)
+            self.assertEqual(other.calls, [])
+        self.sign_in("acct-a")
+        retry, _, _ = self.run_job("recover", {"recovery_id": rid}, server)
+        self.assertEqual(retry["task_id"], output["task_id"])
+        self.assertEqual([name for name, _ in server.calls], ["get_task", "download_model"])
+        with mock.patch.object(meshy_runs, "KEEP_SECONDS", 0), self.assertRaisesRegex(ValueError, "expired"):
+            self.run_job("recover", {"recovery_id": rid}, server)
+        self.assertEqual(server.create_count(), 0)
+
+    def test_late_preview_receipt_cannot_hide_a_newly_accepted_refine(self):
+        server = CountingServer()
+        self.stop_on(server, "get_task", "text", {"prompt": "lantern", "should_texture": True})
+        rid = self.list_runs()[0]["id"]
+        preview, _, _ = self.run_job("recover", {"recovery_id": rid}, server, acknowledge=False)
+        refined, _, _ = self.run_job("recover", {
+            "recovery_id": rid, "allow_next_paid_step": True,
+            "next_step_record_id": rid, "next_step_token": "approve-refine-once",
+        }, server, acknowledge=False)
+        self.assertEqual(server.create_count(), 2)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.run_job("runs", {"delivered_id": rid, "delivery_receipt": preview["receipt"]}, server)
+        self.assertEqual([r["id"] for r in self.list_runs()], [rid])
+        retry, _, _ = self.run_job("recover", {"recovery_id": rid}, server)
+        self.assertEqual(retry["task_id"], refined["task_id"])
+        self.assertEqual(server.create_count(), 2)
+        self.assertEqual(self.list_runs(), [])
 
     def test_multi_step_recovery_never_silently_enters_next_paid_step(self):
         # 1) Text to 3D with texture: stopped during step 1 (preview).

@@ -357,6 +357,23 @@ class Run:
         for tool in [tool for tool, req in self.steps.items() if req.get("task_id") == task_id]:
             self.drop(tool)
 
+    def delivery_receipt(self, bucket: Path) -> str:
+        """Bind the adapter's local acknowledgement to this account, record and exact saved steps."""
+        kind = "image" if self.kind == "imagegen" else "mesh"
+        snapshot = json.dumps([bucket.name, self.id, self.kind, self.steps], sort_keys=True)
+        return kind + ":" + hashlib.sha256(snapshot.encode()).hexdigest()
+
+    def mark_delivered(self, bucket: Path, receipt: str) -> None:
+        if not self.steps or self.has_unconfirmed_step() or receipt != self.delivery_receipt(bucket):
+            raise ValueError("The saved task changed before delivery. Refresh Meshy Recover Task.")
+        # An adapter return does not prove Canvas imported the file. Keep an explicit, download-only
+        # retry under the same ID until normal expiry, outside *.json listing and auto-resume.
+        if self.path.suffix == ".json":
+            suffix = ".legacy-delivered" if self.legacy else ".delivered"
+            self.path.replace(bucket / (self.path.stem + suffix))
+            if self.legacy:
+                _remove_legacy_ref(bucket, self.id)
+
     def forget(self) -> None:
         self.steps = {}
         self.warned_at = 0.0
@@ -716,14 +733,14 @@ def _create_fresh(bucket: Path, *, account_digest: str | None, site: str, kind: 
     handle = _try_lock_file(_lock_path(path))
     if handle is None:
         raise RuntimeError("Could not lock a new local run record; try again")
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        _free_lock(handle)
-        raise RuntimeError(READ_ERROR) from None
-    else:
+    for candidate in (path, path.with_suffix(".delivered")):
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            _free_lock(handle)
+            raise RuntimeError(READ_ERROR) from None
         _free_lock(handle)
         raise RuntimeError("A saved task already uses this local ID. Try again.")
     run = Run(path, fresh=True)
@@ -953,6 +970,7 @@ def open_for_recovery(
     site: str,
     recovery_id: str,
     expected_kind: str | None = None,
+    allow_delivered: bool = False,
     pause=time.sleep,
 ):
     """Open a specific unfinished record for strict manual recovery under the current confirmed account and site."""
@@ -968,9 +986,14 @@ def open_for_recovery(
     if rec_id.startswith("legacy:"):
         stem = rec_id[len("legacy:"):]
         refs = _read_legacy_refs(bucket)
-        if rec_id not in refs or not SAFE_ID_RE.fullmatch(stem):
+        if not SAFE_ID_RE.fullmatch(stem):
             raise ValueError("That saved task was not found under the current Meshy account and site")
         path = _runs_root() / f"{stem}.json"
+        archived = bucket / f"{stem}.legacy-delivered"
+        if allow_delivered and archived.is_file() and (rec_id not in refs or not path.is_file()):
+            path = archived
+        elif rec_id not in refs:
+            raise ValueError("That saved task was not found under the current Meshy account and site")
         if not path.is_file():
             _remove_legacy_ref(bucket, rec_id)
             raise ValueError("That saved task has expired or is no longer available")
@@ -979,6 +1002,8 @@ def open_for_recovery(
         if not SAFE_ID_RE.fullmatch(rec_id):
             raise ValueError("That saved task ID is not valid")
         path = bucket / f"{rec_id}.json"
+        if allow_delivered and not path.is_file():
+            path = bucket / f"{rec_id}.delivered"
         if not path.is_file():
             raise ValueError("That saved task was not found under the current Meshy account and site")
         is_legacy = False
@@ -999,6 +1024,9 @@ def open_for_recovery(
         raise RuntimeError("That task is already running right now. Wait for it to finish, or stop it first.")
     try:
         reloaded = Run(path, legacy=is_legacy, legacy_refs_dir=bucket if is_legacy else None)
+        wrong_owner = not is_legacy and (reloaded.account_hash != acct_digest or reloaded.site != site)
+        if reloaded.id != rec_id or reloaded.legacy != is_legacy or wrong_owner:
+            raise ValueError("That saved task does not belong to the current Meshy account and site")
         if not reloaded.steps or reloaded.is_expired():
             raise ValueError("That saved task already finished or has expired")
         reloaded.resumed = True

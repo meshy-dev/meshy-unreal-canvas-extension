@@ -22,7 +22,9 @@
     "worker": "meshy-canvas-runs",
     "inputs": {
       "card_kind": "{{params.card_kind}}",
-      "issue_start_new": "{{params.issue_start_new}}"
+      "issue_start_new": "{{params.issue_start_new}}",
+      "delivered_id": "{{params.delivered_id}}",
+      "delivery_receipt": "{{params.delivery_receipt}}"
     },
     "outputs": {
       "payload": "payload"

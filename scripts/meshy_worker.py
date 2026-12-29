@@ -1189,11 +1189,19 @@ class Jobs:
             return self.deliver(task, "meshy-texture.glb")
 
     def runs(self) -> dict:
-        """List unfinished Meshy tasks saved locally for the current confirmed account and site, or issue a
-        short-lived account-and-kind-bound one-shot Start new once token. Free and offline."""
+        """List saved tasks, acknowledge a recovered file or issue a one-shot Start new once token.
+        All three operations are local to the confirmed account and site."""
         acct, site, uncertain = self._account(interactive=False)
+        rec_id = _clean_token(self.job.get("delivered_id"))
+        receipt = _clean_token(self.job.get("delivery_receipt"))
+        if rec_id or receipt:
+            with meshy_runs.open_for_recovery(account=acct, site=site, recovery_id=rec_id,
+                                              allow_delivered=True, pause=self.pause) as (run, bucket):
+                self.job.raise_if_cancelled()
+                run.mark_delivered(bucket, receipt)
+            return {"payload": json.dumps({"delivered": True})}
         # Keep the task filter separate from the dispatch kind. Canvas can reject empty arrays
-        # as missing outputs, so both operations return one nonempty JSON string.
+        # as missing outputs, so return one nonempty JSON string.
         kind = _text(self.job.get("card_kind")) or "all"
         if _flag(self.job.get("issue_start_new"), False):
             if not acct:
@@ -1249,8 +1257,11 @@ class Jobs:
             site=site,
             recovery_id=rec_id,
             expected_kind=expected_kind,
+            allow_delivered=expected_kind is None,
             pause=pause,
         ) as (self.run, self.bucket):
+            if self.run.path.suffix != ".json" and allow_next:
+                raise ValueError("This result was already downloaded. Retry without approving a paid step.")
             if self.run.has_unconfirmed_step():
                 raise RuntimeError(
                     "Meshy has not confirmed whether this request started, so nothing was resent. "
@@ -1262,25 +1273,28 @@ class Jobs:
             self.rerun_is_free = False
             self.checked = False
 
+            def finish(result: dict) -> dict:
+                result["text"] = f"Recovered {type_label} ({result['task_id']})"
+                if expected_kind is not None:  # Built-in cards use their own single-output transport.
+                    self.run.forget()
+                else:
+                    # The standalone adapter confirms only after receiving a complete, typed result.
+                    result["asset_path"] = result["image_path" if kind == "imagegen" else "glb_path"]
+                    result["receipt"] = self.run.delivery_receipt(self.bucket)
+                return result
+
             if kind == "imagegen":
                 tool = next((t for t in ("image_to_image", "text_to_image") if t in self.run.steps),
                             next(iter(self.run.steps)))
                 task = self.pick_up(tool, "Image", 0.05, 0.9)
                 paths = self._download_images(task)
-                self.run.forget()
-                return {
-                    "image_paths": paths,
-                    "image_path": paths[0],
-                    "task_id": task["task_id"],
-                    "text": f"Recovered {type_label} ({task['task_id']})",
-                }
+                return finish({"image_paths": paths, "image_path": paths[0], "task_id": task["task_id"]})
 
             if kind == "text":
                 if "text_to_3d_refine" in self.run.steps:
                     task = self.pick_up("text_to_3d_refine", "Texture", 0.52, 0.95)
                     out = self.deliver(task, "meshy.glb")
-                    self.run.forget()
-                    return {**out, "text": f"Recovered {type_label} ({task['task_id']})"}
+                    return finish(out)
                 approved = self._verify_next_step_approval(allow_next, bound_rec, next_token) \
                     if "text_to_3d_refine" in self.run.expected_steps else False
                 task = self.pick_up("text_to_3d_preview", "Preview", 0.03, 0.5)
@@ -1290,16 +1304,13 @@ class Jobs:
                     task = self.step("text_to_3d_refine", {"preview_task_id": task["task_id"], **refine_args},
                                      "Texture", 0.52, 0.95)
                 out = self.deliver(task, "meshy.glb")
-                self.run.forget()
-                return {**out, "text": f"Recovered {type_label} ({task['task_id']})"}
+                return finish(out)
 
             if kind == "animate":
                 if "animate_model" in self.run.steps:
                     task = self.pick_up("animate_model", "Animation", 0.52, 0.95)
                     glb = self.download(task, "meshy-animation.glb")
-                    self.run.forget()
-                    return {"glb_path": str(glb), "task_id": task["task_id"],
-                            "text": f"Recovered {type_label} ({task['task_id']})"}
+                    return finish({"glb_path": str(glb), "task_id": task["task_id"]})
                 approved = self._verify_next_step_approval(allow_next, bound_rec, next_token)
                 made = self.pick_up("text_to_motion", "Motion", 0.03, 0.5)
                 if not approved:
@@ -1321,9 +1332,7 @@ class Jobs:
                 task = self.step("animate_model", {"task_id": rig_task_id, "motion_task_id": made["task_id"]},
                                  "Animation", 0.52, 0.95)
                 glb = self.download(task, "meshy-animation.glb")
-                self.run.forget()
-                return {"glb_path": str(glb), "task_id": task["task_id"],
-                        "text": f"Recovered {type_label} ({task['task_id']})"}
+                return finish({"glb_path": str(glb), "task_id": task["task_id"]})
 
             # Single-step mesh kinds: image, multiview, remesh, retexture, rig.
             tool = next(iter(self.run.steps))
@@ -1335,8 +1344,7 @@ class Jobs:
             animation = self.run.summary.get("animation") if kind == "rig" else None
             task = self.pick_up(tool, type_label, 0.05, 0.95)
             out = self.deliver(task, file_names.get(kind, "meshy.glb"), animation)
-            self.run.forget()
-            return {**out, "text": f"Recovered {type_label} ({task['task_id']})"}
+            return finish(out)
 
     def login(self) -> dict:
         meshy_auth.access_token(self.tick, interactive=True)

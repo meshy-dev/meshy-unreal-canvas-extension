@@ -20,8 +20,8 @@
       "next_step_token": "{{params._meshy_next_step_token}}"
     },
     "outputs": {
-      "mesh": "glb_path",
-      "image": "image_path",
+      "asset": "asset_path",
+      "receipt": "receipt",
       "text": "text"
     }
   }
