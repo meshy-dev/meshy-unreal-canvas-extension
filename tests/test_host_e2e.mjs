@@ -26,9 +26,21 @@ const nodeStore = new Map();
 
 function makeStateHook() {
   let cursor = 0;
+  let effectCursor = 0;
+  const effects = new Map();
   return {
     reset() {
       cursor = 0;
+      effectCursor = 0;
+    },
+    unmount() {
+      for (const entry of effects.values()) {
+        if (typeof entry.cleanup === "function") entry.cleanup();
+      }
+      effects.clear();
+      renderedState.clear();
+      cursor = 0;
+      effectCursor = 0;
     },
     useState(initial) {
       const idx = cursor++;
@@ -40,6 +52,17 @@ function makeStateHook() {
         renderedState.set(idx, typeof next === "function" ? next(cur) : next);
       };
       return [renderedState.get(idx), set];
+    },
+    useEffect(fn, deps) {
+      const idx = effectCursor++;
+      const prev = effects.get(idx);
+      const changed = !prev || !Array.isArray(deps) || !Array.isArray(prev.deps)
+        || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+      if (changed) {
+        if (prev && typeof prev.cleanup === "function") prev.cleanup();
+        const cleanup = fn();
+        effects.set(idx, { deps: Array.isArray(deps) ? [...deps] : null, cleanup });
+      }
     },
   };
 }
@@ -228,6 +251,7 @@ registerHooks({
         source: `
           export const createElement = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter((c) => c !== false && c !== null && c !== undefined) });
           export const useState = (init) => globalThis.__MESHY_TEST_HOOKS__.useState(init);
+          export const useEffect = (fn, deps) => globalThis.__MESHY_TEST_HOOKS__.useEffect(fn, deps);
         `,
       };
     }
@@ -479,7 +503,7 @@ try {
   let onceTree = textDef.editor({ node: onceNode, canvasId: "REAL_CANVAS_1" });
   const startNewBox = findNodes(onceTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
   assert.ok(startNewBox, "TextEditor must render one-shot Start new once checkbox");
-  startNewBox.props.onChange(true);
+  await startNewBox.props.onChange(true);
   assert.equal(onceNode.params.start_new, undefined, "start_new must never persist in node.params");
   forceCreateOutcome = "RESULT_UNKNOWN";
   before = getCreateCount();
@@ -548,6 +572,79 @@ try {
   resumedCreates += getCreateCount() - before;
   assert.ok(fs.existsSync(resumedLegacy.outputFilePaths["output.glb"]));
 
+  // 5d) Lifecycle & scope checks (same module without unloading extension):
+  // - Close & reopen SAME canvas (unmount + remount with same canvasId + node.id) clears unconsumed Start new once.
+  const reopenNode = textDef.factory();
+  reopenNode.id = "REOPEN_TEXT_NODE";
+  reopenNode.params = { ...reopenNode.params, prompt: "reopen-same-canvas", should_texture: false };
+  nodeStore.set(reopenNode.id, reopenNode);
+  stopOnTool = "get_task";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: reopenNode, inputs: {}, canvasId: "REAL_CANVAS_1" }));
+  activeCreates += getCreateCount() - before;
+  stopOnTool = "";
+
+  hooks.unmount();
+  let reopenTree = textDef.editor({ node: reopenNode, canvasId: "REAL_CANVAS_1" });
+  const reopenStartBox = findNodes(reopenTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
+  await reopenStartBox.props.onChange(true);
+  // Close canvas (unmount component, extension stays loaded), then reopen SAME canvasId + node.id!
+  hooks.unmount();
+  reopenTree = textDef.editor({ node: reopenNode, canvasId: "REAL_CANVAS_1" });
+  const reopenStartBox2 = findNodes(reopenTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
+  assert.equal(reopenStartBox2.props.checked, false, "Closing and reopening the same canvas must clear unconsumed Start new once");
+  before = getCreateCount();
+  const resumedReopen = await textDef.adapter.run({ node: reopenNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
+  resumedCreates += getCreateCount() - before;
+  assert.ok(fs.existsSync(resumedReopen.outputFilePaths["output.glb"]));
+
+  // - Edit params after arming Start new once disarms it so another prompt with RESULT_UNKNOWN cannot be overwritten.
+  const editNode = textDef.factory();
+  editNode.id = "EDIT_PARAM_NODE";
+  editNode.params = { ...editNode.params, prompt: "edit-prompt-b", should_texture: false };
+  nodeStore.set(editNode.id, editNode);
+  forceCreateOutcome = "RESULT_UNKNOWN";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: editNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
+  activeCreates += getCreateCount() - before;
+  forceCreateOutcome = "";
+  editNode.params = { ...editNode.params, prompt: "edit-prompt-a" };
+  hooks.unmount();
+  let editTree = textDef.editor({ node: editNode, canvasId: "REAL_CANVAS_1" });
+  await findNodes(editTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0].props.onChange(true);
+  // Edit prompt to prompt-b without running first!
+  editNode.params = { ...editNode.params, prompt: "edit-prompt-b" };
+  hooks.reset();
+  editTree = textDef.editor({ node: editNode, canvasId: "REAL_CANVAS_1" });
+  const editStartAfter = findNodes(editTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
+  assert.equal(editStartAfter.props.checked, false, "Editing params must disarm unconsumed Start new once");
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: editNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
+  failedSelectionCreates += getCreateCount() - before;
+
+  // - Switch account WITHOUT clicking Refresh after arming Start new once -> Account B rejects Account A's token (0 creates).
+  activeAccount = "acct-e2e-b";
+  const acctNode = textDef.factory();
+  acctNode.id = "ACCT_SWITCH_NODE";
+  acctNode.params = { ...acctNode.params, prompt: "acct-switch-prompt", should_texture: false };
+  nodeStore.set(acctNode.id, acctNode);
+  forceCreateOutcome = "RESULT_UNKNOWN";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: acctNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
+  activeCreates += getCreateCount() - before;
+  forceCreateOutcome = "";
+  // Account A arms Start new once, does NOT run.
+  activeAccount = "acct-e2e-a";
+  hooks.unmount();
+  let acctTree = textDef.editor({ node: acctNode, canvasId: "REAL_CANVAS_1" });
+  await findNodes(acctTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0].props.onChange(true);
+  // Switch to Account B WITHOUT clicking Refresh and Run -> MUST fail closed with 0 creates!
+  activeAccount = "acct-e2e-b";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: acctNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not valid|account|confirm/);
+  failedSelectionCreates += getCreateCount() - before;
+  activeAccount = "acct-e2e-a";
+
   // 6) Zero leak check on recorded MCP calls.
   const srvDump = fs.readFileSync(SERVER_STATE, "utf8");
   for (const forbidden of [
@@ -559,7 +656,7 @@ try {
 
   assert.equal(resumedCreates, 0, "Resumed creates must be 0");
   assert.equal(failedSelectionCreates, 0, "Failed selection creates must be 0");
-  assert.equal(activeCreates, 9, "Active new creates must equal exact expected count");
+  assert.equal(activeCreates, 12, "Active new creates must equal exact expected count");
   console.log(JSON.stringify({
     ok: true,
     active_new_creates: activeCreates,

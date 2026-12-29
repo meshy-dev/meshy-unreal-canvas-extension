@@ -1187,13 +1187,21 @@ class Jobs:
             return self.deliver(task, "meshy-texture.glb")
 
     def runs(self) -> dict:
-        """List unfinished Meshy tasks saved locally for the current confirmed account and site. Free and offline."""
+        """List unfinished Meshy tasks saved locally for the current confirmed account and site, or issue a
+        short-lived account-and-kind-bound one-shot Start new once token. Free and offline."""
         acct, site, uncertain = self._account(interactive=False)
+        kind = _text(self.job.get("kind")) or "all"
+        if _flag(self.job.get("issue_start_new"), False):
+            if not acct:
+                msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
+                       if uncertain else "Sign in to a confirmed Meshy account before confirming a new generation.")
+                raise ValueError(msg)
+            token = meshy_runs.issue_start_new_token(acct, site, kind=kind)
+            return {"runs": [], "text": "", "start_new_token": token}
         if not acct:
             msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
                    if uncertain else "Sign in to Meshy to list unfinished tasks for your account.")
             return {"runs": [], "text": msg}
-        kind = _text(self.job.get("kind")) or "all"
         items = meshy_runs.list_records(acct, site, kind=kind)
         return {"runs": items, "text": f"{len(items)} unfinished task(s)" if items else "No unfinished tasks"}
 

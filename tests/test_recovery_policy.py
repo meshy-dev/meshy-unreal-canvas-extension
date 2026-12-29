@@ -605,8 +605,9 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         ids = {"_meshy_canvas_id": "c-dup", "_meshy_node_id": "n-dup"}
         fields = {"prompt": "marble statue", "should_texture": False, **ids}
         self.stop_on(server, "get_task", "text", fields)
-        # Create a second unfinished record for the same card via one-shot start_new_token.
-        self.stop_on(server, "get_task", "text", {**fields, "start_new_token": "once-dup-2"})
+        # Create a second unfinished record for the same card via worker-issued one-shot start_new_token.
+        issued, _, _ = self.run_job("runs", {"kind": "text", "issue_start_new": True}, server)
+        self.stop_on(server, "get_task", "text", {**fields, "start_new_token": issued["start_new_token"]})
         pending = self.list_runs("text")
         self.assertEqual(len(pending), 2)
         self.assertNotEqual(pending[0]["id"], pending[1]["id"])

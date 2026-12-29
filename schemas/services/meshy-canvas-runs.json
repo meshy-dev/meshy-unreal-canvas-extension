@@ -21,11 +21,13 @@
     "kind": "local-worker",
     "worker": "meshy-canvas-runs",
     "inputs": {
-      "kind": "{{params.kind}}"
+      "kind": "{{params.kind}}",
+      "issue_start_new": "{{params.issue_start_new}}"
     },
     "outputs": {
       "runs": "runs",
-      "text": "text"
+      "text": "text",
+      "start_new_token": "start_new_token"
     }
   }
 }

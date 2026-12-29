@@ -283,15 +283,41 @@ class StaleConsentRegressionTests(unittest.TestCase):
         server = Server()
         ids = {"_meshy_canvas_id": "c-1", "_meshy_node_id": "n-1"}
         fields = {"prompt": "castle", "should_texture": False, **ids}
-        # First run gets RESULT_UNKNOWN using a one-shot token.
+        # Fabricated unissued token MUST be rejected with 0 creates.
+        with self.assertRaisesRegex(ValueError, "not valid|account|confirm"):
+            self.run_job("text", {**fields, "start_new_token": "once-fabricated-1"}, server)
+        self.assertEqual(server.create_count(), 0)
+
+        # Issue an account-and-kind-bound one-shot token locally via runs().
+        issued, _ = self.run_job("runs", {"kind": "text", "issue_start_new": True}, server)
+        tok = issued.get("start_new_token", "")
+        self.assertTrue(tok.startswith("once-"), f"Expected worker-issued start_new_token, got {issued}")
+
+        # Account B cannot use Account A's unconsumed start_new_token (0 creates).
+        self.sign_in("acct-b")
+        with self.assertRaisesRegex(ValueError, "not valid|account|confirm"):
+            self.run_job("text", {**fields, "start_new_token": tok}, server)
+        self.assertEqual(server.create_count(), 0)
+
+        # Account A cannot use a text token on a different card kind like multiview (0 creates).
+        self.sign_in("acct-a")
+        with self.assertRaisesRegex(ValueError, "not valid|match|card"):
+            self.run_job(
+                "multiview",
+                {"view1": str(self.image), "view2": str(self.image), "should_texture": False, "start_new_token": tok},
+                server,
+            )
+        self.assertEqual(server.create_count(), 0)
+
+        # First run on Account A gets RESULT_UNKNOWN using the valid one-shot token.
         server.script = {"text_to_3d_preview": [{"task_id": "", "status": "RESULT_UNKNOWN"}]}
         with self.assertRaisesRegex(RuntimeError, "not confirmed|workspace"):
-            self.run_job("text", {**fields, "start_new_token": "once-token-1"}, server)
+            self.run_job("text", {**fields, "start_new_token": tok}, server)
         self.assertEqual(server.create_count(), 1)
         server.script = {}
         # Replaying the SAME start_new_token fails closed with 0 creates!
         with self.assertRaisesRegex(ValueError, "already been used|not valid"):
-            self.run_job("text", {**fields, "start_new_token": "once-token-1"}, server)
+            self.run_job("text", {**fields, "start_new_token": tok}, server)
         self.assertEqual(server.create_count(), 1)
         # Running without token sees result_unknown and stops with 0 creates!
         with self.assertRaisesRegex(RuntimeError, "not confirmed|workspace"):

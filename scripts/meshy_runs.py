@@ -62,6 +62,7 @@ STATUS_LABELS = {
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 CONFIRM_CODE_RE = re.compile(r"^new-[0-9a-f]{8}$")
+START_NEW_TOKEN_RE = re.compile(r"^once-[0-9a-f]{16}$")
 RESERVED_FILES = frozenset({"notices.json", "legacy-refs.json", "confirmations.json", "consumed-nonces.json"})
 
 
@@ -473,6 +474,77 @@ def consume_confirm_new(bucket: Path, code: str, *, account_digest: str, site: s
         _atomic_write(path, data)
 
 
+def issue_start_new_token(account: str, site: str, *, kind: str) -> str:
+    """Issue a short-lived, single-use Start new once token bound to (account, site, kind)."""
+    if kind not in KIND_LABELS:
+        raise ValueError(f"Unsupported Meshy card type for new-run confirmation: {kind}")
+    bucket = account_bucket(account, site)
+    acct_digest = account_hash(account, site)
+    path = bucket / "confirmations.json"
+    with _short_lock(bucket / "confirmations.lock"):
+        data = _read_json(path) or {}
+        now = time.time()
+        pruned = {
+            k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("issued_at") or 0.0) <= CONFIRM_TTL_SECONDS
+        }
+        token = f"once-{secrets.token_hex(8)}"
+        while token in pruned:
+            token = f"once-{secrets.token_hex(8)}"
+        pruned[token] = {
+            "type": "start_new",
+            "account_hash": acct_digest,
+            "site": site,
+            "kind": kind,
+            "issued_at": now,
+            "consumed": False,
+        }
+        if len(pruned) > 64:
+            keep = sorted(pruned.items(), key=lambda kv: float(kv[1].get("issued_at") or 0.0), reverse=True)[:64]
+            pruned = dict(keep)
+        _atomic_write(path, pruned)
+    return token
+
+
+def consume_start_new_token(bucket: Path, token: str, *, account_digest: str, site: str, kind: str) -> None:
+    """Atomically validate and consume a worker-issued Start new once token bound to (account, site, kind)."""
+    clean = token.strip() if isinstance(token, str) else ""
+    if not START_NEW_TOKEN_RE.fullmatch(clean):
+        raise ValueError(
+            "That one-time new-run authorization is not valid for the current Meshy account and card. "
+            "Nothing new was started or charged: check Start new once again if you want to start a new paid run."
+        )
+    path = bucket / "confirmations.json"
+    with _short_lock(bucket / "confirmations.lock"):
+        data = _read_json(path) or {}
+        entry = data.get(clean)
+        now = time.time()
+        if not isinstance(entry, dict) or entry.get("type") != "start_new":
+            raise ValueError(
+                "That one-time new-run authorization is not valid for the current Meshy account and site. "
+                "Nothing new was started or charged: check Start new once again if you want to start a new paid run."
+            )
+        if entry.get("consumed"):
+            raise ValueError(
+                "That one-time new-run authorization has already been used. Nothing new was started or charged: "
+                "check Start new once again if you want to start a new paid run."
+            )
+        if now - float(entry.get("issued_at") or 0.0) > CONFIRM_TTL_SECONDS:
+            raise ValueError(
+                "That one-time new-run authorization has expired. Nothing new was started or charged: "
+                "check Start new once again if you want to start a new paid run."
+            )
+        if (entry.get("account_hash") != account_digest or entry.get("site") != site
+                or entry.get("kind") != kind):
+            raise ValueError(
+                "That one-time new-run authorization does not match the current Meshy account or card type. "
+                "Nothing new was started or charged."
+            )
+        entry["consumed"] = True
+        entry["consumed_at"] = now
+        _atomic_write(path, data)
+
+
 def consume_one_shot_nonce(bucket: Path, token: str, *, scope: str) -> None:
     """Atomically record a client-generated one-shot confirmation nonce so it can never be replayed."""
     clean = token.strip() if isinstance(token, str) else ""
@@ -762,7 +834,7 @@ def prepare_run(
         consume_confirm_new(bucket, clean_confirm, account_digest=acct_digest, site=site, kind=kind, ih=ih)
         explicit_new = True
     elif clean_token:
-        consume_one_shot_nonce(bucket, clean_token, scope="start_new")
+        consume_start_new_token(bucket, clean_token, account_digest=acct_digest, site=site, kind=kind)
         explicit_new = True
 
     if not explicit_new:
