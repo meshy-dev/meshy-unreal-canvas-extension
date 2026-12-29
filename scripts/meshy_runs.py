@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -215,6 +216,7 @@ class Run:
 
     def __init__(self, path: Path, *, legacy: bool = False, legacy_refs_dir: Path | None = None, fresh: bool = False):
         self.path = path
+        self.archived = path.suffix in (".delivered", ".legacy-delivered")
         self.legacy = legacy
         self._legacy_refs_dir = legacy_refs_dir
         self.version = 1 if legacy else 2
@@ -244,6 +246,16 @@ class Run:
         raw_steps = value.get("steps")
         if not isinstance(raw_steps, dict):
             raise RuntimeError(READ_ERROR)
+        if self.archived:
+            if self.path.suffix == ".delivered" and (value.get("version") != 2 or value.get("id") != self.path.stem):
+                raise RuntimeError(READ_ERROR)
+            if self.path.suffix == ".legacy-delivered" and (value.get("version", 1) != 1 or
+                                                          "account_hash" in value or "site" in value):
+                raise RuntimeError(READ_ERROR)
+            self.snapshot = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+            # Select the original delivered step before filtering by age. Never substitute a preview.
+            self.result_tool = next((t for t in ("text_to_3d_refine", "animate_model") if t in raw_steps),
+                                    next(iter(raw_steps), None))
         for tool, req in raw_steps.items():
             if not isinstance(req, dict):
                 raise RuntimeError(READ_ERROR)
@@ -341,7 +353,7 @@ class Run:
             self._write()
 
     def set_state(self, state: str) -> None:
-        if self.state != state:
+        if not self.archived and self.state != state:
             self.state = state
             if not self.legacy:
                 self._write()
@@ -653,6 +665,60 @@ def link_legacy_matches(account: str, site: str, kind: str, settings, file_hashe
 
 
 # --- Listing records for manual selection UI -----------------------------------------------------------------------
+
+# Recent selections are opaque, scoped to a partition and bound to the exact archived record.
+# No index or new timestamp is written. The list and the locked reader use the same eligibility rules.
+def _archive_paths(bucket: Path):
+    for path in _entries(bucket):
+        if path.suffix in (".delivered", ".legacy-delivered") and SAFE_ID_RE.fullmatch(path.stem):
+            key = hashlib.sha256(f"{bucket.name}/{path.name}".encode()).hexdigest()
+            yield f"recent:{key}", path
+
+
+def _recent_record(path: Path, site: str) -> tuple[Run, float] | None:
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise RuntimeError(READ_ERROR)
+        # Ambiguous names must never redirect an archived selection to a pending run.
+        try:
+            path.with_suffix(".json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return None
+        run = Run(path)
+    except (OSError, TypeError, ValueError, OverflowError):
+        raise RuntimeError(READ_ERROR) from None
+    if run.legacy != (path.suffix == ".legacy-delivered"):
+        return None
+    if not run.legacy and (run.account_hash != path.parent.name or run.site != site):
+        return None
+    if run.result_tool not in run.steps or run.is_expired() or run.has_unconfirmed_step() or run.kind not in KIND_LABELS:
+        return None
+    if any(TOOL_TO_KIND.get(tool) != run.kind or not isinstance(req.get("task_id"), str)
+           or not req["task_id"].strip() or not 0 < float(req["at"]) <= time.time()
+           for tool, req in run.steps.items()):
+        return None
+    if run.kind == "animate" and "animate_model" not in run.steps:
+        return None
+    if len(run.steps) > 1 and run.kind not in ("text", "animate"):
+        return None
+    return run, float(run.steps[run.result_tool]["at"])
+
+
+def list_recent(account: str, site: str) -> list[dict]:
+    if not account or not site:
+        raise ValueError("Sign in to a confirmed account before listing recent results.")
+    items = []
+    for key, path in _archive_paths(account_bucket(account, site)):
+        record = _recent_record(path, site)
+        if record:
+            run, at = record
+            label = f"{KIND_LABELS[run.kind]} · Task step {_format_time(at)} · #{key[-10:]}"
+            items.append((at, key + ":" + run.snapshot, label))
+    return [{"id": key, "label": label} for _, key, label in sorted(items, reverse=True)]
+
 
 def _bucket_runs(bucket: Path) -> list[Run]:
     out: list[Run] = []
@@ -982,6 +1048,24 @@ def open_for_recovery(
 
     bucket = account_bucket(account, site)
     acct_digest = account_hash(account, site)
+
+    if rec_id.startswith("recent:"):
+        key, _, snapshot = rec_id.rpartition(":")
+        matches = [p for candidate, p in _archive_paths(bucket) if candidate == key]
+        if not site or expected_kind or not allow_delivered or len(matches) != 1:
+            raise ValueError("Recent result not found for this account and site. Refresh and select again.")
+        path = matches[0]
+        handle = _acquire_with_wait(path, pause)
+        if handle is None:
+            raise RuntimeError("That result is in use. Refresh and select it again.")
+        try:
+            record = _recent_record(path, site)
+            if not record or record[0].snapshot != snapshot:
+                raise ValueError("That recent result changed or expired. Refresh and select again.")
+            yield record[0], bucket
+        finally:
+            _free_lock(handle)
+        return
 
     if rec_id.startswith("legacy:"):
         stem = rec_id[len("legacy:"):]

@@ -16,8 +16,9 @@
   **Recover saved task ID** compatibility on the three built-in cards): list and select unfinished tasks
   for your current account with task type, timestamp and status. An empty list shows a message in the card.
   If the card cannot read the worker result, refresh to retry the task. After the card receives the
-  file path, the task leaves the unfinished list. If Canvas fails to import it, select the same entry
-  again before refreshing to download it again without starting a new task.
+  file path, the task leaves the unfinished list. If Canvas fails to import it, choose **Show recent
+  results** on the recovery card, select the result and run the card again. This works after a refresh
+  or reopening the canvas. Downloading a recent result never starts a paid step.
   Recovery never starts a new first step or silently enters a second paid step. Only **Meshy Recover Task**
   offers next-step approval. Explicit new-run overrides and next-step approvals are single-use (account-bound one-shot
   confirmations on custom cards and one-time confirmation codes on built-in cards) so retries,

@@ -492,7 +492,7 @@ try {
   const recNode = recoverDef.factory();
   recNode.id = "standalone-recover-1";
   nodeStore.set(recNode.id, recNode);
-  const recMount = createMount(recoverDef.editor);
+  let recMount = createMount(recoverDef.editor);
   let rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
   await findRowControl(rTree, "refresh").props.onClick();
   rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
@@ -569,6 +569,63 @@ try {
     }
   }
   assert.equal(recoveredKinds.length, 8, "All 8 card types must recover cleanly");
+
+  // Discard the adapter output, then try both a refresh and a full editor remount.
+  const recoveryProps = { node: recNode, canvasId: "c-recover" };
+  const openRecent = async (mount) => {
+    const render = () => mount.render(recoveryProps);
+    await findRowControl(render(), "refresh").props.onClick();
+    assert.equal(findRowControl(render(), "recovery_record_id").props.options.filter(o => o.value).length, 0);
+    const toggle = findRowControl(render(), "recent_results");
+    assert.ok(toggle);
+    assert.equal(toggle.props["aria-expanded"], false);
+    await toggle.props.onClick();
+    return findRowControl(render(), "recovery_record_id").props.options.filter(o => o.value);
+  };
+  before = getCreates();
+  const afterRefresh = await openRecent(recMount);
+  const pick = (mount, option) => findRowControl(mount.render(recoveryProps), "recovery_record_id").props.onChange(option.value);
+  const recentRun = () => recoverDef.adapter.run({ ...recoveryProps, inputs: {} });
+  pick(recMount, afterRefresh[0]);
+  recMount.unmount();
+  const reopened = createMount(recoverDef.editor);
+  await assert.rejects(recentRun, /select an unfinished/);
+  const afterReopen = await openRecent(reopened);
+  assert.deepEqual([afterRefresh.length, afterReopen.length], [8, 8],
+    "All eight delivered tasks must be selectable after refresh and remount");
+  assert.deepEqual(afterRefresh, afterReopen);
+  const menu = (key) => findRowControl(reopened.render(recoveryProps), key);
+  for (const opt of afterReopen) {
+    assert.match(opt.label, /Task step .* UTC · #[0-9a-f]{10}$/);
+    assert.doesNotMatch(opt.label, /all8|rec_|armor|wave|https:|[/\\]/);
+    pick(reopened, opt);
+    assert.equal(menu("selected_id"), null);
+    assert.equal(menu("allow_next_paid_step"), null);
+    assert.deepEqual(recNode.params, {});
+    const first = recentRun();
+    await assert.rejects(recentRun, /select an unfinished/);
+    const result = await first;
+    const file = Object.values(result.outputFilePaths)[0];
+    assert.ok(file.endsWith(opt.label.startsWith("Image ·") ? ".png" : ".glb"));
+    assert.ok(fs.existsSync(file) && result.outputValues.text.startsWith("Retrieved "));
+  }
+  pick(reopened, afterReopen[0]);
+  const stale = menu("recovery_record_id");
+  await menu("refresh").props.onClick();
+  stale.props.onChange(afterReopen[0].value);
+  await assert.rejects(recentRun, /select an unfinished/);
+  pick(reopened, afterReopen[0]);
+  await menu("recent_results").props.onClick();
+  await assert.rejects(recentRun, /select an unfinished/);
+  await menu("recent_results").props.onClick();
+  pick(reopened, afterReopen[0]);
+  activeAccount = "acct-b";
+  await assert.rejects(recentRun, /account/);
+  activeAccount = "acct-a";
+  await assert.rejects(recentRun, /select an unfinished/);
+  assert.equal(getCreates(), before);
+  reopened.unmount();
+  recMount = createMount(recoverDef.editor);
 
   // Also test explicit Step 2 approval for 2-step Text to 3D in standalone Meshy Recover Task!
   stopOnTool = "get_task";

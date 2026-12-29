@@ -709,81 +709,82 @@ for (const card of POST) {
 // --- Manual Task Recovery ------------------------------------------------------------------------------------------
 function RecoverEditor({ node, canvasId }) {
   const { readOnly } = useParamHelpers(canvasId, node.id, node.pins);
-  const [runs, setRuns] = useState({ busy: false, loaded: false, message: "", items: [] });
+  const [runs, setRuns] = useState({ recent: false, busy: false, message: "", items: [] });
+  const [requests] = useState(() => ({ current: 0 }));
   const [, bump] = useState(0);
-  useEffect(() => () => clearIntent(canvasId, node.id), [canvasId, node.id]);
+  useEffect(() => () => {
+    requests.current++;
+    clearIntent(canvasId, node.id);
+  }, [canvasId, node.id]);
+  const generation = requests.current;
   const intent = getIntent(canvasId, node.id);
   const selectedId = intent.recoveryId;
   const selected = runs.items.find((item) => item.id === selectedId);
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
 
   function updateIntent(patch) {
+    if (runs.busy || requests.current !== generation) return;
     setIntent(canvasId, node.id, patch);
     bump((n) => n + 1);
   }
 
-  async function refresh() {
-    updateIntent({ allowNextStep: false, nextStepRecordId: "", nextStepToken: "" });
-    setRuns((prev) => ({ ...prev, busy: true, message: "Loading unfinished tasks for this account…" }));
+  async function refresh(recent) {
+    if (runs.busy || requests.current !== generation) return;
+    const request = ++requests.current;
+    clearIntent(canvasId, node.id);
+    setRuns({ recent, busy: true, message: "", items: [] });
     try {
-      const result = await runTaskListJob({ card_kind: "all" }, canvasId, node.id);
-      if (!Array.isArray(result?.runs)) throw new Error("Missing Meshy task list. Try refreshing.");
-      const items = result.runs;
-      const cur = getIntent(canvasId, node.id);
-      if (cur.recoveryId && !items.some((item) => item.id === cur.recoveryId)) {
-        updateIntent({ recoveryId: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "" });
+      const result = await runTaskListJob({ card_kind: recent ? "recent" : "all" }, canvasId, node.id);
+      if (requests.current !== request) return;
+      if (!Array.isArray(result?.runs) || recent !== (result.recent === true)
+          || (recent && result.runs.some((item) => !/^recent:[a-f0-9]{64}:[a-f0-9]{64}$/.test(item?.id)))) {
+        throw new Error("Missing Meshy task list. Try refreshing.");
       }
-      setRuns({
-        busy: false,
-        loaded: true,
-        message: items.length ? "" : (result.text || "No unfinished tasks saved for this account."),
-        items,
-      });
+      const empty = recent ? "No recent results saved for this account."
+        : result.text || "No unfinished tasks saved for this account.";
+      setRuns({ recent, busy: false, message: result.runs.length ? "" : empty, items: result.runs });
     } catch (error) {
-      updateIntent({ recoveryId: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "" });
-      setRuns({
-        busy: false,
-        loaded: true,
-        message: `Could not list unfinished tasks: ${error?.message ?? error}`,
-        items: [],
-      });
+      if (requests.current !== request) return;
+      setRuns({ recent, busy: false, items: [],
+        message: recent ? "Could not list recent results. Check your sign-in and local file access."
+          : `Could not list unfinished tasks: ${error?.message ?? error}` });
     }
   }
 
   const options = [
-    { value: "", label: "Select an unfinished Meshy task" },
-    ...runs.items.map((item) => ({ value: item.id, label: item.label || `${item.type_label} · ${item.id}` })),
+    { value: "", label: runs.recent ? "Select a recent result" : "Select an unfinished Meshy task" },
+    ...runs.items.map((item) => ({ value: item.id, label: item.label })),
   ];
-  if (selectedId && !runs.items.some((item) => item.id === selectedId)) {
-    options.push({ value: selectedId, label: `Saved task (${selectedId})` });
-  }
 
-  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
-    note("Lists unfinished tasks saved locally for the currently signed-in Meshy account only. " +
-      "Recovery fetches only the selected task and never starts a new paid first step."),
-    row("Unfinished tasks", "refresh", h("button", {
-      type: "button",
-      style: buttonStyle,
-      disabled: runs.busy,
-      onClick: refresh,
-    }, runs.busy ? "Loading…" : "Refresh unfinished tasks")),
-    row("Saved task", "recovery_record_id", h(CustomSelect, {
+  return h("fieldset", { disabled: readOnly || runs.busy, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note(runs.recent
+      ? "Download a previous result for this account without starting a paid step. Times show when the result step started."
+      : "Lists unfinished tasks saved locally for the currently signed-in Meshy account only. " +
+        "Recovery fetches only the selected task and never starts a new paid first step."),
+    row(runs.recent ? "Recent results" : "Unfinished tasks", "refresh", h("button", {
+      type: "button", style: buttonStyle, disabled: runs.busy, onClick: () => refresh(runs.recent),
+    }, runs.busy ? "Loading…" : runs.recent ? "Refresh recent results" : "Refresh unfinished tasks")),
+    row("Recent results", "recent_results", h("button", {
+      type: "button", style: buttonStyle, disabled: runs.busy, "aria-expanded": runs.recent,
+      onClick: () => refresh(!runs.recent),
+    }, runs.recent ? "Back to unfinished tasks" : "Show recent results")),
+    row(runs.recent ? "Result" : "Saved task", "recovery_record_id", h(CustomSelect, {
       value: selectedId,
       options,
       onChange: (v) => updateIntent({
-        recoveryId: v || "",
+        recoveryId: runs.items.some((item) => item.id === v) ? v : "",
         allowNextStep: false,
         nextStepRecordId: "",
         nextStepToken: "",
       }),
     })),
     runs.message && note(runs.message),
-    selectedId && row("Selected ID", "selected_id", h("input", {
+    !runs.recent && selectedId && row("Selected ID", "selected_id", h("input", {
       value: selectedId,
       readOnly: true,
       style: { ...inputStyle, width: "100%" },
     })),
-    selected && note(
+    !runs.recent && selected && note(
       `${selected.type_label} · ${selected.created_at} · ${selected.status_label}` +
       (selected.detail ? ` · ${selected.detail}` : "")),
     selected?.output_kind === "image" && note(
@@ -792,7 +793,7 @@ function RecoverEditor({ node, canvasId }) {
     selected?.result_unknown && note(
       "Meshy has not confirmed whether this request started. Check https://www.meshy.ai/workspace first; " +
       "nothing will be resent automatically."),
-    selectedId && (!selected || selected.awaiting_next_step) && row(
+    !runs.recent && selected?.awaiting_next_step && row(
       "Approve next paid step (this run only)", "allow_next_paid_step", h(CheckboxParamInput, {
         checked: !!(intent.allowNextStep && intent.nextStepRecordId === selectedId && intent.nextStepToken),
         ariaLabel: "Approve next paid step (this run only)",
@@ -818,7 +819,10 @@ registerNodeKind({
     async run({ node, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Recover Task once, outside the live loop.");
       const intent = consumeIntent(canvasId, node?.id);
-      if (!intent.recoveryId) throw new Error("Refresh and select an unfinished Meshy task first.");
+      if (!intent.recoveryId) throw new Error("Refresh and select an unfinished Meshy task or a recent result first.");
+      const recent = intent.recoveryId.startsWith("recent:");
+      // A recent selection is single-use, even on double-click, cancellation or account change.
+      if (recent) clearIntent(canvasId, node.id);
       const result = await runWorkerJob("meshy-canvas-recover", {
         params: ephemeralWorkerFields(intent),
       }, { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
@@ -836,7 +840,7 @@ registerNodeKind({
         delivered_id: intent.recoveryId, delivery_receipt: receipt,
       }, canvasId, node.id, signal);
       if (ack?.delivered !== true) throw new Error("Could not confirm Meshy recovery. Retry the selected task.");
-      clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
+      if (!recent) clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
       return out;
     },
   },

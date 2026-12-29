@@ -1198,11 +1198,18 @@ class Jobs:
             with meshy_runs.open_for_recovery(account=acct, site=site, recovery_id=rec_id,
                                               allow_delivered=True, pause=self.pause) as (run, bucket):
                 self.job.raise_if_cancelled()
+                if rec_id.startswith("recent:") and self._account(interactive=False)[:2] != (acct, site):
+                    raise ValueError("The active account changed. Refresh recent results.")
                 run.mark_delivered(bucket, receipt)
             return {"payload": json.dumps({"delivered": True})}
         # Keep the task filter separate from the dispatch kind. Canvas can reject empty arrays
         # as missing outputs, so return one nonempty JSON string.
         kind = _text(self.job.get("card_kind")) or "all"
+        if kind == "recent":
+            if _flag(self.job.get("issue_start_new"), False):
+                raise ValueError("Recent results can only be downloaded.")
+            items = meshy_runs.list_recent(acct, site)
+            return {"payload": json.dumps({"runs": items, "recent": True})}
         if _flag(self.job.get("issue_start_new"), False):
             if not acct:
                 msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
@@ -1245,7 +1252,10 @@ class Jobs:
         if rec_id and (_confirm_new(self.job) or _start_new_token(self.job)):
             raise ValueError("Clear either Recover saved task ID or One-time new-run code before running")
         allow_next, bound_rec, next_token = _next_step_approval(self.job)
-        acct, site, self.account_uncertain = self._account(interactive=True)
+        recent = rec_id.startswith("recent:")
+        if recent and (expected_kind or allow_next or bound_rec or next_token):
+            raise ValueError("Recent results can only be downloaded without a paid step.")
+        acct, site, self.account_uncertain = self._account(interactive=not recent)
         self.recovering = True
 
         def pause(seconds: float) -> None:
@@ -1260,7 +1270,9 @@ class Jobs:
             allow_delivered=expected_kind is None,
             pause=pause,
         ) as (self.run, self.bucket):
-            if self.run.path.suffix != ".json" and allow_next:
+            if recent and self._account(interactive=False)[:2] != (acct, site):
+                raise ValueError("The active account changed. Refresh recent results.")
+            if self.run.archived and allow_next:
                 raise ValueError("This result was already downloaded. Retry without approving a paid step.")
             if self.run.has_unconfirmed_step():
                 raise RuntimeError(
@@ -1282,6 +1294,21 @@ class Jobs:
                     result["asset_path"] = result["image_path" if kind == "imagegen" else "glb_path"]
                     result["receipt"] = self.run.delivery_receipt(self.bucket)
                 return result
+
+            if recent:
+                # Read only the finished step. No generation, approval, provenance or record writes.
+                tool = self.run.result_tool
+                task = self.pick_up(tool, type_label, 0.05, 0.95)
+                if (not task or task.get("task_id") != self.run.steps[tool]["task_id"]
+                        or self._account(interactive=False)[:2] != (acct, site)):
+                    raise ValueError("The task or account changed. Refresh recent results.")
+                if kind == "imagegen":
+                    asset = self._download_images(task)[0]
+                else:
+                    animation = self.run.summary.get("animation") if kind == "rig" else None
+                    asset = str(self.download(task, "meshy.glb", animation))
+                return {"asset_path": asset, "receipt": self.run.delivery_receipt(self.bucket),
+                        "text": f"Retrieved {type_label}"}
 
             if kind == "imagegen":
                 tool = next((t for t in ("image_to_image", "text_to_image") if t in self.run.steps),

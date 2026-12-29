@@ -821,6 +821,128 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
             self.run_job("text", fields, server)
         self.assertEqual(server.create_count(), 1)
 
+    def archived_preview(self):
+        server = CountingServer()
+        self.stop_on(server, "get_task", "text", {"prompt": "hidden detail", "should_texture": True})
+        rid = self.list_runs()[0]["id"]
+        result, _, _ = self.run_job("recover", {"recovery_id": rid}, server, acknowledge=False)
+        self.assertEqual(self.list_runs("recent"), [])
+        self.run_job("runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]}, server)
+        path = next((self.root / "state" / "runs" / "accounts").glob(f"*/{rid}.delivered"))
+        server.calls.clear()
+        return server, path, self.list_runs("recent")[0]["id"]
+
+    def test_recent_results_are_scoped_read_only_and_never_approve_another_step(self):
+        server, archive, choice = self.archived_preview()
+        original = archive.read_bytes(), archive.stat().st_mtime_ns
+        for extra in ({"allow_next_paid_step": True}, {"next_step_token": "unused"},
+                      {"next_step_record_id": choice}, {"start_new_token": "unused"}):
+            with self.assertRaises(ValueError):
+                self.run_job("recover", {"recovery_id": choice, **extra}, server)
+        with self.assertRaises(ValueError):
+            self.run_job("image", {"recovery_id": choice}, server)
+        for account, site in (("acct-b", server.resource), ("acct-a", "https://mcp.meshy.cn/mcp")):
+            self.sign_in(account, site=site)
+            other = CountingServer(resource=site)
+            self.assertEqual(self.list_runs("recent", other), [])
+            with self.assertRaises(ValueError):
+                self.run_job("recover", {"recovery_id": choice}, other)
+            self.assertEqual(other.calls, [])
+        self.saved_session.clear()
+        with self.assertRaises(ValueError):
+            self.list_runs("recent")
+        self.sign_in("acct-a")
+        self.assertEqual(server.calls, [])
+        result, _, _ = self.run_job("recover", {"recovery_id": choice}, server)
+        self.assertTrue(Path(result["asset_path"]).is_file())
+        self.assertEqual([method for method, _ in server.calls], ["get_task", "download_model"])
+        self.assertTrue(all(args["task_id"] == "text_to_3d_preview-1" for _, args in server.calls))
+        self.assertNotIn(choice, json.dumps(server.calls))
+        self.assertEqual((archive.read_bytes(), archive.stat().st_mtime_ns), original)
+        self.assertEqual(self.list_runs(), [])
+        with mock.patch.object(meshy_runs, "KEEP_SECONDS", 0):
+            self.assertEqual(self.list_runs("recent"), [])
+            with self.assertRaises(ValueError):
+                self.run_job("recover", {"recovery_id": choice}, server)
+        self.assertEqual(server.create_count(), 0)
+
+    def test_recent_results_revalidate_under_lock_and_ack_never_moves_a_same_name_run(self):
+        server, archive, choice = self.archived_preview()
+        saved = archive.read_bytes()
+        other = json.loads(saved)
+        other["steps"]["text_to_3d_preview"]["task_id"] = "a-different-task"
+        acquire = meshy_runs._acquire_with_wait
+
+        def replace_before_lock(*args, **kwargs):
+            archive.write_text(json.dumps(other))
+            return acquire(*args, **kwargs)
+
+        with mock.patch.object(meshy_runs, "_acquire_with_wait", replace_before_lock), self.assertRaises(ValueError):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        archive.write_text("{")
+        with self.assertRaisesRegex(RuntimeError, "read saved"):
+            self.list_runs("recent")
+        with self.assertRaisesRegex(RuntimeError, "read saved"):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        archive.write_bytes(saved)
+        with mock.patch.object(meshy_runs, "_acquire_with_wait", return_value=None), self.assertRaises(RuntimeError):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        self.assertEqual(server.calls, [])
+        output, _, _ = self.run_job("recover", {"recovery_id": choice}, server, acknowledge=False)
+        twin = archive.with_suffix(".json")
+        twin.write_bytes(saved)
+        self.assertEqual(self.list_runs("recent"), [])
+        with self.assertRaises(ValueError):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        with self.assertRaises(ValueError):
+            self.run_job("runs", {"delivered_id": choice, "delivery_receipt": output["receipt"]}, server)
+        self.assertEqual(twin.read_bytes(), saved)
+        self.assertEqual(archive.read_bytes(), saved)
+        archive.unlink()
+        with self.assertRaises(ValueError):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        self.assertEqual(len(server.calls), 2)
+        self.assertEqual(server.create_count(), 0)
+
+    def test_recent_never_substitutes_a_preview_or_another_task_for_an_expired_final_step(self):
+        server, archive, _ = self.archived_preview()
+        raw = json.loads(archive.read_bytes())
+        raw["steps"]["text_to_3d_refine"] = {"task_id": "finished", "at": 1}
+        archive.write_text(json.dumps(raw))
+        self.assertEqual(self.list_runs("recent"), [])
+        raw["steps"]["text_to_3d_refine"]["at"] = time.time()
+        archive.write_text(json.dumps(raw))
+        choice = self.list_runs("recent")[0]["id"]
+        server.script["get_task"] = [{"task_id": "wrong", "status": "SUCCEEDED"}]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.run_job("recover", {"recovery_id": choice}, server)
+        self.assertEqual([name for name, _ in server.calls], ["get_task"])
+        self.assertEqual(server.calls[0][1]["task_id"], "finished")
+
+    def test_recent_list_is_complete_minimal_and_sorted_by_step_time_including_legacy(self):
+        server, archive, _ = self.archived_preview()
+        record = json.loads(archive.read_bytes())
+        archive.unlink()
+        now = time.time()
+        for i in range(31):
+            record["id"] = f"private_name_{i}"
+            record["updated_at"] = now - i * 60
+            record["steps"]["text_to_3d_preview"]["at"] = now - (32 - i) * 60
+            (archive.parent / (record["id"] + ".delivered")).write_text(json.dumps(record))
+        legacy = archive.parent / "legacy_preview.legacy-delivered"
+        legacy.write_text(json.dumps({"steps": {"text_to_3d_preview": {"at": now, "task_id": "legacy-result"}}}))
+        data = self.list_runs("recent")
+        self.assertEqual(len(data), 32)
+        self.assertEqual(len({item["label"] for item in data}), 32)
+        self.assertTrue(all(set(item) == {"id", "label"} for item in data))
+        self.assertIn(meshy_runs._format_time(now), data[0]["label"])
+        self.assertIn(meshy_runs._format_time(now - 32 * 60), data[-1]["label"])
+        for private in ("hidden detail", "private_name", "legacy-result", "text_to_3d_preview", str(self.root)):
+            self.assertNotIn(private, json.dumps(data))
+        self.run_job("recover", {"recovery_id": data[0]["id"]}, server)
+        self.assertEqual(server.calls[0][1]["task_id"], "legacy-result")
+        self.assertEqual(server.create_count(), 0)
+
     def test_recovery_ack_and_explicit_retry_are_scoped_and_never_start_a_paid_step(self):
         server = CountingServer()
         self.stop_on(server, "get_task", "text", {"prompt": "vase", "should_texture": True})
