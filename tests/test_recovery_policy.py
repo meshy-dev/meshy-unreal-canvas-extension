@@ -577,6 +577,79 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         failed_creates += server.create_count() - before
         self.assertEqual(failed_creates, 0)
 
+    def test_unreadable_run_blocks_refresh_replay_and_recovery_until_readable(self):
+        server = CountingServer()
+        fields = {"_meshy_canvas_id": "canvas", "_meshy_node_id": "node", "prompt": "tower", "should_texture": False}
+        self.stop_on(server, "get_task", "text", fields)
+        rec_id = self.list_runs()[0]["id"]
+        record = next((self.root / "state" / "runs" / "accounts").glob(f"*/{rec_id}.json"))
+        original = record.read_bytes()
+        read = Path.read_text
+        server.calls.clear()
+        for fault in ("denied", "vanished", "invalid", "bad_step", "reload"):
+            reads = 0
+
+            def fail(path, *args, **kwargs):
+                nonlocal reads
+                if path == record:
+                    reads += 1
+                    if fault == "invalid":
+                        return "{"
+                    if fault == "bad_step":
+                        return '{"steps": {"text_to_3d_preview": {"at": "invalid"}}}'
+                    if fault == "vanished":
+                        raise FileNotFoundError("private")
+                    if fault == "denied" or reads == 2:
+                        raise PermissionError("private")
+                return read(path, *args, **kwargs)
+
+            for job, args in (("runs", {}), ("text", fields), ("recover", {"recovery_id": rec_id})):
+                if job == "runs" and fault == "reload":
+                    continue
+                reads = 0
+                with self.subTest(fault=fault, job=job), mock.patch.object(Path, "read_text", fail):
+                    with self.assertRaisesRegex(RuntimeError, "read.*saved") as error:
+                        self.run_job(job, args, server)
+                    self.assertNotIn("private", str(error.exception))
+                    self.assertEqual(record.read_bytes(), original)
+                    self.assertEqual(server.calls, [])
+
+        # A different card cannot overwrite a saved file even if its generated record ID collides.
+        with mock.patch.object(meshy_runs, "_new_record_id", return_value=rec_id):
+            with self.assertRaisesRegex(RuntimeError, "local ID"):
+                self.run_job("text", {**fields, "_meshy_node_id": "other"}, server)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(server.calls, [])
+        result, _, _ = self.run_job("text", fields, server)
+        self.assertEqual(result["task_id"], "text_to_3d_preview-1")
+        self.assertEqual(server.create_count(), 0)
+        self.assertFalse(record.exists())
+
+    def test_failed_directory_scan_never_counts_as_an_empty_account(self):
+        server = CountingServer()
+        fields = {"_meshy_canvas_id": "canvas", "_meshy_node_id": "node", "prompt": "tower", "should_texture": False}
+        self.assertEqual(self.list_runs(), [])
+        self.stop_on(server, "get_task", "text", fields)
+        rec_id = self.list_runs()[0]["id"]
+        bucket = next((self.root / "state" / "runs" / "accounts").iterdir())
+        scan = meshy_runs.os.scandir
+
+        def refuse(folder):
+            if folder == bucket:
+                raise PermissionError("private")
+            return scan(folder)
+
+        server.calls.clear()
+        with mock.patch.object(meshy_runs.os, "scandir", refuse):
+            for job, args in (("runs", {}), ("text", fields)):
+                with self.subTest(job=job), self.assertRaisesRegex(RuntimeError, "read.*saved"):
+                    self.run_job(job, args, server)
+            self.assertEqual(server.calls, [])
+            # Explicit selection reads only the known file and still checks its owner.
+            result, _, _ = self.run_job("recover", {"recovery_id": rec_id}, server)
+            self.assertEqual(result["task_id"], "text_to_3d_preview-1")
+            self.assertEqual(server.create_count(), 0)
+
     def test_list_distinguishes_dispatch_kind_invalid_filters_and_sign_in_state(self):
         server = CountingServer()
         self.stop_on(server, "get_task", "text", {"prompt": "tower", "should_texture": False})

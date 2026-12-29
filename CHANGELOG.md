@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- If saved tasks cannot be read, Meshy Recover Task reports the problem and rerunning a card stops
+  before creating another task.
 - Meshy Retexture asked for a prompt, a reference picture or both, but Meshy takes one of them. The card
   now says so, and refuses both before it uploads anything.
 - A server error, or an answer that Meshy is temporarily unavailable, no longer ends a run whose task has

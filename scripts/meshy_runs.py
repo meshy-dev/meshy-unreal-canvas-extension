@@ -120,6 +120,34 @@ def _read_json(path: Path) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+READ_ERROR = ("Could not read saved Meshy tasks. Check local file access and refresh Meshy Recover Task "
+              "before trying again.")
+
+
+def _read_record(path: Path, *, optional: bool = False) -> dict:
+    # An enumerated or selected record must still be readable, including after waiting for its lock.
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if optional:
+            return {}
+        raise RuntimeError(READ_ERROR) from None
+    except (OSError, ValueError):
+        raise RuntimeError(READ_ERROR) from None
+    if not isinstance(data, dict):
+        raise RuntimeError(READ_ERROR)
+    return data
+
+
+def _entries(folder: Path) -> list[Path]:
+    # Path.glob can silently turn a scan error into zero matches, allowing a duplicate create.
+    try:
+        with os.scandir(folder) as entries:
+            return [Path(entry.path) for entry in entries]
+    except OSError:
+        raise RuntimeError(READ_ERROR) from None
+
+
 def _format_time(ts: float) -> str:
     try:
         return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -174,7 +202,7 @@ def _is_active(record_path: Path) -> bool:
 
 def _tidy_dir(folder: Path) -> None:
     now = time.time()
-    for path in folder.iterdir():
+    for path in _entries(folder):
         if path.name in RESERVED_FILES or path.is_dir():
             continue
         with contextlib.suppress(OSError):
@@ -185,7 +213,7 @@ def _tidy_dir(folder: Path) -> None:
 class Run:
     """One unfinished run record, either v2 (account+site scoped) or legacy v1 (read-only migration compatible)."""
 
-    def __init__(self, path: Path, *, legacy: bool = False, legacy_refs_dir: Path | None = None):
+    def __init__(self, path: Path, *, legacy: bool = False, legacy_refs_dir: Path | None = None, fresh: bool = False):
         self.path = path
         self.legacy = legacy
         self._legacy_refs_dir = legacy_refs_dir
@@ -206,31 +234,26 @@ class Run:
         self.warned_at: float = 0.0
         self.steps: dict[str, dict] = {}
         self._expired_all = False
-        self._load()
+        if not fresh:
+            self._load()
         self.resumed = bool(self.steps)
 
     def _load(self) -> None:
-        value = _read_json(self.path)
-        if not value:
-            return
+        value = _read_record(self.path)
         now = time.time()
         raw_steps = value.get("steps")
-        if isinstance(raw_steps, dict):
-            valid = {}
-            had_any = False
-            for tool, req in raw_steps.items():
-                if not isinstance(req, dict) or "at" not in req:
-                    continue
-                had_any = True
-                try:
-                    age = now - float(req["at"])
-                except (TypeError, ValueError):
-                    continue
-                if age < KEEP_SECONDS:
-                    valid[tool] = req
-            self.steps = valid
-            if had_any and not valid:
-                self._expired_all = True
+        if not isinstance(raw_steps, dict):
+            raise RuntimeError(READ_ERROR)
+        for tool, req in raw_steps.items():
+            if not isinstance(req, dict):
+                raise RuntimeError(READ_ERROR)
+            try:
+                age = now - float(req["at"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                raise RuntimeError(READ_ERROR) from None
+            if age < KEEP_SECONDS:
+                self.steps[tool] = req
+        self._expired_all = bool(raw_steps) and not self.steps
         if self.legacy or value.get("version") != 2:
             self.legacy = True
             self.version = 1
@@ -572,7 +595,7 @@ def consume_one_shot_nonce(bucket: Path, token: str, *, scope: str) -> None:
 # --- Legacy record index (account-scoped, never fabricates card_key) -----------------------------------------------
 
 def _read_legacy_refs(bucket: Path) -> dict:
-    return _read_json(bucket / "legacy-refs.json") or {}
+    return _read_record(bucket / "legacy-refs.json", optional=True)
 
 
 def _write_legacy_refs(bucket: Path, refs: dict) -> None:
@@ -595,7 +618,7 @@ def link_legacy_matches(account: str, site: str, kind: str, settings, file_hashe
     refs = _read_legacy_refs(bucket)
     matched: list[str] = []
     changed = False
-    for path in sorted(root.glob(f"{prefix}-*.json")):
+    for path in sorted(p for p in _entries(root) if p.match(f"{prefix}-*.json")):
         rec = Run(path, legacy=True, legacy_refs_dir=bucket)
         if not rec.steps or rec.is_expired():
             continue
@@ -616,10 +639,8 @@ def link_legacy_matches(account: str, site: str, kind: str, settings, file_hashe
 
 def _bucket_runs(bucket: Path) -> list[Run]:
     out: list[Run] = []
-    if not bucket.is_dir():
-        return out
-    for path in sorted(bucket.glob("*.json")):
-        if path.name in RESERVED_FILES:
+    for path in sorted(_entries(bucket)):
+        if not path.match("*.json") or path.name in RESERVED_FILES:
             continue
         rec = Run(path, legacy=False)
         if rec.steps and not rec.is_expired():
@@ -695,7 +716,17 @@ def _create_fresh(bucket: Path, *, account_digest: str | None, site: str, kind: 
     handle = _try_lock_file(_lock_path(path))
     if handle is None:
         raise RuntimeError("Could not lock a new local run record; try again")
-    run = Run(path, legacy=False)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        _free_lock(handle)
+        raise RuntimeError(READ_ERROR) from None
+    else:
+        _free_lock(handle)
+        raise RuntimeError("A saved task already uses this local ID. Try again.")
+    run = Run(path, fresh=True)
     run.id = rec_id
     run.account_hash = account_digest
     run.site = site
