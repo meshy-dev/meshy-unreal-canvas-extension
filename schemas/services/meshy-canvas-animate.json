@@ -75,7 +75,10 @@
       "actions": "{{params.actions}}",
       "motion_prompt": "{{params.motion_prompt}}",
       "duration": "{{params.duration}}",
-      "mode": "{{params.mode}}"
+      "mode": "{{params.mode}}",
+      "recovery_id": "{{params.recovery_record_id}}",
+      "start_new": "{{params.start_new}}",
+      "allow_next_paid_step": "{{params.allow_next_paid_step}}"
     },
     "outputs": {
       "mesh": "glb_path"

@@ -68,7 +68,9 @@
       "texture_prompt": "{{params.texture_prompt}}",
       "ai_model": "{{params.ai_model}}",
       "enable_pbr": "{{params.enable_pbr}}",
-      "texture_resolution": "{{params.texture_resolution}}"
+      "texture_resolution": "{{params.texture_resolution}}",
+      "recovery_id": "{{params.recovery_record_id}}",
+      "start_new": "{{params.start_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

@@ -17,6 +17,19 @@ import meshy_auth
 PROTOCOL_VERSION = "2025-11-25"
 MAX_RETRIES = 3
 INVALID_PARAMS = -32602  # JSON-RPC; the server's answer to a tool it does not offer
+CREATE_TOOLS = frozenset({
+    "image_to_3d",
+    "multi_image_to_3d",
+    "text_to_3d_preview",
+    "text_to_3d_refine",
+    "text_to_image",
+    "image_to_image",
+    "texture_model",
+    "remesh_model",
+    "rig_model",
+    "animate_model",
+    "text_to_motion",
+})
 _ids = itertools.count(1)
 
 
@@ -54,11 +67,13 @@ class Client:
 
     # --- transport ---
 
-    def _post(self, message: dict, *, expect_reply: bool = True) -> dict | None:
+    def _post(self, message: dict, *, expect_reply: bool = True, allow_transport_retry: bool = True) -> dict | None:
         if self._token is None:
             self._token = meshy_auth.access_token(self.tick, interactive=self.interactive)
         refreshed = False
-        for attempt in range(MAX_RETRIES + 1):
+        max_attempts = (MAX_RETRIES + 1) if allow_transport_retry else 1
+        attempt = 0
+        while attempt < max_attempts:
             headers = {
                 "Authorization": "Bearer " + self._token,
                 "Accept": "application/json, text/event-stream",
@@ -68,9 +83,10 @@ class Client:
                 status, response_headers, payload = meshy_auth.http("POST", self.resource, body=message,
                                                                     headers=headers, timeout=90)
             except (URLError, OSError, TimeoutError):
-                if attempt == MAX_RETRIES:
+                attempt += 1
+                if attempt >= max_attempts:
                     raise NetworkError("Could not reach Meshy") from None
-                self.pause(2 ** attempt)
+                self.pause(2 ** (attempt - 1))
                 continue
             if status == 401 and not refreshed and "invalid_token" in response_headers.get("www-authenticate", ""):
                 refreshed = True
@@ -82,10 +98,11 @@ class Client:
             if status == 403:
                 raise RuntimeError("Meshy refused this request (403); an API key with an IP allowlist cannot be used")
             if status == 429 or status >= 500:
-                if attempt == MAX_RETRIES:
+                attempt += 1
+                if attempt >= max_attempts:
                     raise NetworkError(f"Meshy is not answering just now (HTTP {status})")
                 delay = response_headers.get("retry-after", "")
-                self.pause(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** attempt)
+                self.pause(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** (attempt - 1))
                 continue
             if status == 202 and not expect_reply:
                 return None
@@ -94,9 +111,12 @@ class Client:
             return _reply(response_headers.get("content-type", ""), payload, message.get("id"))
         raise RuntimeError("Meshy MCP kept refusing the request; try again later")
 
-    def _rpc(self, method: str, params: dict | None = None) -> dict:
+    def _rpc(self, method: str, params: dict | None = None, *, allow_transport_retry: bool = True) -> dict:
         request_id = next(_ids)
-        reply = self._post({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+        reply = self._post(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}},
+            allow_transport_retry=allow_transport_retry,
+        )
         if reply is None:
             raise RuntimeError(f"Meshy MCP gave no answer to {method}")
         if "error" in reply:
@@ -132,7 +152,11 @@ class Client:
         if not self._initialized:
             self.initialize()
         try:
-            result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+            result = self._rpc(
+                "tools/call",
+                {"name": name, "arguments": arguments},
+                allow_transport_retry=(name not in CREATE_TOOLS),
+            )
         except RpcError as error:
             if error.code == INVALID_PARAMS and "unknown tool" in str(error):
                 raise ToolUnavailable(f"Meshy is not offering {name} right now. Try again later; if it keeps "

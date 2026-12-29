@@ -8,10 +8,15 @@
   detail where the card offers it.
 - **Skeleton** in Meshy Auto-Rig: UE5 Mannequin, Meshy's own, Unity Humanoid and others. The default is
   still Mixamo's, so a card you already use makes the same rig. Animations use the rig's skeleton.
-- A run that ended after Meshy started a generation (the connection stayed down, you selected Stop, or a
-  download was refused) is picked up when you run the card again with the same settings and inputs,
-  instead of paying for a new one. Right after Stop, the new run waits up to 20 seconds for the stopped one
-  to end.
+- Interrupted runs are saved locally per signed-in Meshy account and site for up to 30 days.
+  **Meshy Text to 3D** automatically picks up an unfinished task only when the exact same card (same
+  account, site, canvas, node and effective settings) has one matching record; new cards, copied cards
+  and other canvases never claim another card's task.
+- **Meshy Recover Task** card and in-card manual recovery controls across all eight card types: list and
+  select unfinished tasks for your current account with task type, timestamp and status, without ever
+  creating a new first step or silently entering a second paid step. Built-in cards also expose
+  **Recover saved task ID** and **Start new if unfinished exists** so normal first runs stay unblocked
+  while ambiguous retries never charge twice.
 - Before a generation spends credits or uploads anything, the card compares your balance with Meshy's
   current prices and stops with both numbers if it is short. If credits run short between the two steps of
   a run, the card says that the first one is kept, and the next run goes on from it. Meshy Text to 3D,
@@ -37,8 +42,9 @@
   now says so, and refuses both before it uploads anything.
 - A server error, or an answer that Meshy is temporarily unavailable, no longer ends a run whose task has
   started: the run waits and goes on.
-- When Meshy does not confirm that a generation started, the card no longer says that it did not. Running
-  it again asks about the same request, so Meshy makes it, and charges for it, at most once.
+- When Meshy does not confirm that a generation started, the card no longer says that it did not, keeps
+  the local record, and stops without automatically resending a potentially billable create request until
+  you check meshy.ai/workspace.
 - Meshy Remesh, Meshy Auto-Rig and library actions in Meshy Animate no longer repeat an old failure for 30
   days after a create that failed, and make a new result when the first one was deleted on meshy.ai.
 - Meshy Account Status shows the downloads you have left again.

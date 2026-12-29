@@ -1,0 +1,31 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-runs",
+  "label": "Meshy Unfinished Tasks",
+  "category": "worker",
+  "capabilities": [
+    "meshy-runs"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "text",
+      "key": "kind",
+      "label": "Card type",
+      "default": "all"
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-runs",
+    "inputs": {
+      "kind": "{{params.kind}}"
+    },
+    "outputs": {
+      "runs": "runs",
+      "text": "text"
+    }
+  }
+}

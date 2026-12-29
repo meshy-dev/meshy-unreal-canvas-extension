@@ -76,12 +76,97 @@ const note = (text) => h("p", {
   style: { margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--color-text-secondary)" },
 }, text);
 
+const buttonStyle = {
+  ...inputStyle,
+  cursor: "pointer",
+  padding: "4px 10px",
+  fontSize: 12,
+};
+
+const RECOVERY_DEFAULTS = { recovery_record_id: "", start_new: false, allow_next_paid_step: false };
+
+function hostId(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
+// Reusable manual-recovery controls for custom cards: lists only unfinished tasks saved for the current
+// signed-in account and site, lets the user pick one explicitly, and separates recovery from starting anew.
+function RecoverySection({ kind, node, canvasId, p, setParam, autoResume = false, multiStep = false }) {
+  const [runs, setRuns] = useState({ busy: false, loaded: false, message: "", items: [] });
+  const selectedId = String(p.recovery_record_id || "").trim();
+  const selected = runs.items.find((item) => item.id === selectedId);
+  const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
+
+  async function refresh() {
+    setRuns((prev) => ({ ...prev, busy: true, message: "Checking unfinished tasks for this account…" }));
+    try {
+      const result = await runWorkerJob("meshy-canvas-runs", { params: { kind } }, { canvasId, nodeId: node.id });
+      const items = Array.isArray(result.runs) ? result.runs : [];
+      setRuns({
+        busy: false,
+        loaded: true,
+        message: items.length ? "" : (result.text || "No unfinished tasks for this account."),
+        items,
+      });
+    } catch (error) {
+      setRuns({
+        busy: false,
+        loaded: true,
+        message: `Could not list unfinished tasks: ${error?.message ?? error}`,
+        items: [],
+      });
+    }
+  }
+
+  const options = [
+    { value: "", label: autoResume ? "Automatic (resume this card, else new)" : "Start a new generation" },
+    ...runs.items.map((item) => ({ value: item.id, label: item.label || `${item.type_label} · ${item.id}` })),
+  ];
+  if (selectedId && !runs.items.some((item) => item.id === selectedId)) {
+    options.push({ value: selectedId, label: `Saved task (${selectedId})` });
+  }
+
+  return h("div", { style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 6, borderTop: "1px solid var(--color-border, #333)" } },
+    row("Unfinished tasks", "recovery_refresh", h("button", {
+      type: "button",
+      style: buttonStyle,
+      disabled: runs.busy,
+      onClick: refresh,
+    }, runs.busy ? "Checking…" : "Refresh unfinished tasks")),
+    row("Recovery", "recovery_record_id", h(CustomSelect, {
+      value: selectedId,
+      options,
+      onChange: (v) => {
+        setParam("recovery_record_id", v);
+        if (v) setParam("start_new", false);
+        else setParam("allow_next_paid_step", false);
+      },
+    })),
+    runs.message && note(runs.message),
+    selected?.result_unknown && note(
+      "Meshy has not confirmed whether this request started. Check https://www.meshy.ai/workspace first; " +
+      "running recovery will not resend a billable create request."),
+    selectedId && multiStep && (!selected || selected.awaiting_next_step) && row(
+      "Approve next paid step", "allow_next_paid_step", h(CheckboxParamInput, {
+        checked: !!p.allow_next_paid_step,
+        ariaLabel: "Approve next paid step",
+        onChange: (v) => setParam("allow_next_paid_step", v),
+      })),
+    !selectedId && row("Start new if unfinished exists", "start_new", h(CheckboxParamInput, {
+      checked: !!p.start_new,
+      ariaLabel: "Start new if unfinished exists",
+      onChange: (v) => setParam("start_new", v),
+    })),
+    selectedId && note("Manual recovery fetches only the selected saved task and never creates a new first step."));
+}
+
 // --- Text to 3D ------------------------------------------------------------------------------------------------------
 // Canvas 0.21's Mesh card hands a plugin worker one source image and nothing else, so text to 3D is a card of its own.
 // On a canvas a card has no pins and runs from its settings; in a graph, a wired prompt replaces the typed one.
 const TEXT_DEFAULTS = {
   prompt: "", ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
   topology: "triangle", target_polycount: 0, pose_mode: "none", geometry_resolution: "standard",
+  ...RECOVERY_DEFAULTS,
 };
 const MODELS = [
   { value: "latest", label: "Meshy latest" },
@@ -166,7 +251,8 @@ function TextEditor({ node, canvasId }) {
       note("Quads or a face count would remesh the finer detail away: choose Standard detail, or triangles and no face count."),
     preview > 0 && note(p.should_texture
       ? `Meshy makes an untextured preview (${preview} credits), then textures it (${textureCredits()} credits).`
-      : `Makes Meshy's untextured preview for ${preview} credits.`));
+      : `Makes Meshy's untextured preview for ${preview} credits.`),
+    h(RecoverySection, { kind: "text", node, canvasId, p, setParam, autoResume: true, multiStep: true }));
 }
 
 registerNodeKind({
@@ -185,11 +271,21 @@ registerNodeKind({
     handles: ["meshyCanvas.text"],
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Text to 3D once, outside the live loop.");
+      const recoveryId = String(node.params?.recovery_record_id ?? "").trim();
       const wired = typeof inputs?.prompt === "string" ? inputs.prompt.trim() : "";
       const prompt = wired || String(node.params.prompt ?? "").trim();
-      if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
+      if (!recoveryId && !prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
+      const baseParams = textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt });
+      delete baseParams._meshy_canvas_id;
+      delete baseParams._meshy_node_id;
       const result = await runWorkerJob("meshy-canvas-text",
-        { params: textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt }) },
+        {
+          params: {
+            ...baseParams,
+            _meshy_canvas_id: hostId(canvasId),
+            _meshy_node_id: hostId(node?.id),
+          },
+        },
         { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
       if (!result.mesh) throw new Error("Meshy returned no model.");
       return { outputFilePaths: { "output.glb": result.mesh } };
@@ -204,6 +300,7 @@ const VIEW_PINS = [["front", "Front"], ["view2", "View 2"], ["view3", "View 3"],
 const MULTI_DEFAULTS = {
   ai_model: "latest", should_texture: true, enable_pbr: false, texture_prompt: "",
   topology: "triangle", target_polycount: 0, pose_mode: "none",
+  ...RECOVERY_DEFAULTS,
 };
 const MULTI_MODELS = [
   { value: "latest", label: "Meshy latest" },
@@ -236,7 +333,8 @@ function MultiViewEditor({ node, canvasId }) {
     })),
     row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
     MODEL_CREDITS[p.ai_model] && note(
-      `Costs ${MODEL_CREDITS[p.ai_model] + (p.should_texture ? textureCredits() : 0)} credits.`));
+      `Costs ${MODEL_CREDITS[p.ai_model] + (p.should_texture ? textureCredits() : 0)} credits.`),
+    h(RecoverySection, { kind: "multiview", node, canvasId, p, setParam }));
 }
 
 registerNodeKind({
@@ -256,13 +354,14 @@ registerNodeKind({
     handles: ["meshyCanvas.multiview"],
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Multi-View to 3D once, outside the live loop.");
+      const recoveryId = String(node.params?.recovery_record_id ?? "").trim();
       const made = [];
       const views = {};
       VIEW_PINS.forEach(([name], i) => {
         const value = workerInput(inputs?.[name], made);
         if (value) views[`view${i + 1}`] = value;  // an unwired view is left out, not sent empty
       });
-      if (Object.values(views).filter(Boolean).length < 2) {
+      if (!recoveryId && Object.values(views).filter(Boolean).length < 2) {
         throw new Error("Wire two to four views of the same object into Meshy Multi-View to 3D, front first.");
       }
       return runMeshJob("meshy-canvas-multiview", { inputs: views, params: { ...MULTI_DEFAULTS, ...node.params } },
@@ -274,8 +373,8 @@ registerNodeKind({
 // --- Remesh and Retexture ------------------------------------------------------------------------------------------
 // Post-processing cards for a Graph: each takes a mesh on its pin. Remesh needs a model this plugin made (Meshy remeshes
 // its own tasks); Retexture takes any mesh, uploading it unless it is an untextured Meshy model.
-const REMESH_DEFAULTS = { topology: "quad", target_polycount: 30000 };
-const RETEXTURE_DEFAULTS = { texture_prompt: "", ai_model: "meshy-7", enable_pbr: true, texture_resolution: "2k" };
+const REMESH_DEFAULTS = { topology: "quad", target_polycount: 30000, ...RECOVERY_DEFAULTS };
+const RETEXTURE_DEFAULTS = { texture_prompt: "", ai_model: "meshy-7", enable_pbr: true, texture_resolution: "2k", ...RECOVERY_DEFAULTS };
 const TEXTURE_MODELS = [
   { value: "meshy-7", label: "Meshy 7 texture (PBR, up to 8K)" },
   { value: "meshy-n1", label: "Meshy N1 texture (from the reference picture alone)" },
@@ -292,7 +391,8 @@ function RemeshEditor({ node, canvasId }) {
     h(ParamRow, { label: "Face count", paramKey: "target_polycount" }, h(NumericParamInput, {
       value: p.target_polycount, min: 100, max: 300000, step: 1000, integer: true, ariaLabel: "Face count",
       onCommit: (v) => setParam("target_polycount", v),
-    })));
+    })),
+    h(RecoverySection, { kind: "remesh", node, canvasId, p, setParam }));
 }
 
 function RetextureEditor({ node, canvasId }) {
@@ -314,14 +414,15 @@ function RetextureEditor({ node, canvasId }) {
     })),
     !n1 && h(ParamRow, { label: "Resolution", paramKey: "texture_resolution" },
       h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })),
-    note(`Costs ${textureCredits(n1 ? "2k" : p.texture_resolution)} credits.`));
+    note(`Costs ${textureCredits(n1 ? "2k" : p.texture_resolution)} credits.`),
+    h(RecoverySection, { kind: "retexture", node, canvasId, p, setParam }));
 }
 
 // --- Animate -----------------------------------------------------------------------------------------------------------
 // Plays actions of Meshy's animation library, in order, or a motion made from words, on a character Meshy Auto-Rig
 // made. The library is Meshy's and can differ between plans, so the settings search it through the worker: type a
 // search and press Enter, then pick a match to add it. Actions stays editable: ids, names, or "Name (id)" as added.
-const ANIMATE_DEFAULTS = { source: "library", actions: "", motion_prompt: "", duration: 4, mode: "prime" };
+const ANIMATE_DEFAULTS = { source: "library", actions: "", motion_prompt: "", duration: 4, mode: "prime", ...RECOVERY_DEFAULTS };
 const ANIMATE_SOURCES = [{ value: "library", label: "Library actions" }, { value: "motion", label: "Describe a motion" }];
 const ANIMATE_MODES = [{ value: "prime", label: "Prime (10 credits)" }, { value: "swift", label: "Swift (3 credits)" }];
 const MAX_ACTIONS = 10;
@@ -395,7 +496,8 @@ function AnimateEditor({ node, canvasId }) {
       onCommit: (v) => setParam("duration", v),
     })),
     motion && row("Mode", "mode", h(CustomSelect, { value: p.mode, options: ANIMATE_MODES, onChange: (v) => setParam("mode", v) })),
-    motion && note(`Making the motion costs ${p.mode === "swift" ? 3 : 10} credits, and playing it on the character 3 more.`));
+    motion && note(`Making the motion costs ${p.mode === "swift" ? 3 : 10} credits, and playing it on the character 3 more.`),
+    h(RecoverySection, { kind: "animate", node, canvasId, p, setParam, multiStep: true }));
 }
 
 const POST = [
@@ -433,16 +535,135 @@ for (const card of POST) {
       handles: [card.kind],
       async run(run) {
         if (run.live) throw new Error(`Run ${card.label} once, outside the live loop.`);
+        const recoveryId = String(run.node.params?.recovery_record_id ?? "").trim();
         const made = [];
         const mesh = workerInput(run.inputs?.mesh, made);
-        if (!mesh) throw new Error(`Wire a mesh into ${card.label}.`);
+        if (!recoveryId && !mesh) throw new Error(`Wire a mesh into ${card.label}.`);
         const image = workerInput(run.inputs?.image, made);
+        const inputs = mesh ? (image ? { mesh, image } : { mesh }) : {};
         return runMeshJob(card.schema,
-          { inputs: image ? { mesh, image } : { mesh }, params: { ...card.defaults, ...run.node.params } }, run, made);
+          { inputs, params: { ...card.defaults, ...run.node.params } }, run, made);
       },
     },
   });
 }
+
+// --- Manual Task Recovery ------------------------------------------------------------------------------------------
+const RECOVER_DEFAULTS = { recovery_record_id: "", allow_next_paid_step: false };
+
+function RecoverEditor({ node, canvasId }) {
+  const { setParam, readOnly } = useParamHelpers(canvasId, node.id, node.pins);
+  const p = { ...RECOVER_DEFAULTS, ...node.params };
+  const [runs, setRuns] = useState({ busy: false, loaded: false, message: "", items: [] });
+  const selectedId = String(p.recovery_record_id || "").trim();
+  const selected = runs.items.find((item) => item.id === selectedId);
+  const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
+
+  async function refresh() {
+    setRuns((prev) => ({ ...prev, busy: true, message: "Loading unfinished tasks for this account…" }));
+    try {
+      const result = await runWorkerJob("meshy-canvas-runs", { params: { kind: "all" } }, { canvasId, nodeId: node.id });
+      const items = Array.isArray(result.runs) ? result.runs : [];
+      setRuns({
+        busy: false,
+        loaded: true,
+        message: items.length ? "" : (result.text || "No unfinished tasks saved for this account."),
+        items,
+      });
+    } catch (error) {
+      setRuns({
+        busy: false,
+        loaded: true,
+        message: `Could not list unfinished tasks: ${error?.message ?? error}`,
+        items: [],
+      });
+    }
+  }
+
+  const options = [
+    { value: "", label: "Select an unfinished Meshy task" },
+    ...runs.items.map((item) => ({ value: item.id, label: item.label || `${item.type_label} · ${item.id}` })),
+  ];
+  if (selectedId && !runs.items.some((item) => item.id === selectedId)) {
+    options.push({ value: selectedId, label: `Saved task (${selectedId})` });
+  }
+
+  return h("fieldset", { disabled: readOnly, style: { border: 0, padding: 0, margin: 0, display: "grid", gap: 6 } },
+    note("Lists unfinished tasks saved locally for the currently signed-in Meshy account only. " +
+      "Recovery fetches only the selected task and never starts a new paid first step."),
+    row("Unfinished tasks", "refresh", h("button", {
+      type: "button",
+      style: buttonStyle,
+      disabled: runs.busy,
+      onClick: refresh,
+    }, runs.busy ? "Loading…" : "Refresh unfinished tasks")),
+    row("Saved task", "recovery_record_id", h(CustomSelect, {
+      value: selectedId,
+      options,
+      onChange: (v) => {
+        setParam("recovery_record_id", v);
+        setParam("allow_next_paid_step", false);
+      },
+    })),
+    runs.message && note(runs.message),
+    selectedId && row("Selected ID", "selected_id", h("input", {
+      value: selectedId,
+      readOnly: true,
+      style: { ...inputStyle, width: "100%" },
+    })),
+    selected && note(
+      `${selected.type_label} · ${selected.created_at} · ${selected.status_label}` +
+      (selected.detail ? ` · ${selected.detail}` : "")),
+    selected?.output_kind === "image" && note(
+      "To place a recovered image directly into a built-in Meshy Image card, paste Selected ID into its " +
+      "Recover saved task ID field, or run this card to download the image."),
+    selected?.result_unknown && note(
+      "Meshy has not confirmed whether this request started. Check https://www.meshy.ai/workspace first; " +
+      "nothing will be resent automatically."),
+    selectedId && (!selected || selected.awaiting_next_step) && row(
+      "Approve next paid step", "allow_next_paid_step", h(CheckboxParamInput, {
+        checked: !!p.allow_next_paid_step,
+        ariaLabel: "Approve next paid step",
+        onChange: (v) => setParam("allow_next_paid_step", v),
+      })));
+}
+
+registerNodeKind({
+  kind: "meshyCanvas.recover",
+  editor: RecoverEditor,
+  meta: {
+    label: "Meshy Recover Task", color: COLOR, category: "Custom",
+    description: "Select and finish an interrupted Meshy task saved for your current account without paying for " +
+      "a new first step. Works for all eight Meshy card types.",
+  },
+  factory: (position = { x: 0, y: 0 }) => baseNode("meshyCanvas.recover", "Meshy Recover Task", position,
+    [pin("mesh", "mesh", "output"), pin("image", "image", "output"), pin("text", "text", "output")],
+    { ...RECOVER_DEFAULTS }),
+  traits: { isGeneration: true, canvasPlacement: true },
+  adapter: {
+    handles: ["meshyCanvas.recover"],
+    async run({ node, signal, onProgress, canvasId, requireReviewedModels, live }) {
+      if (live) throw new Error("Run Meshy Recover Task once, outside the live loop.");
+      const recoveryId = String(node.params?.recovery_record_id ?? "").trim();
+      if (!recoveryId) throw new Error("Refresh and select an unfinished Meshy task first.");
+      const result = await runWorkerJob("meshy-canvas-recover", {
+        params: {
+          recovery_record_id: recoveryId,
+          allow_next_paid_step: !!node.params?.allow_next_paid_step,
+        },
+      }, { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
+      const out = {};
+      if (result.mesh) out.outputFilePaths = { "output.glb": result.mesh };
+      else if (result.image) {
+        const name = String(result.image).split(/[\\/]/).pop() || "output.png";
+        out.outputFilePaths = { [name]: result.image };
+      }
+      if (result.text) out.outputValues = { text: result.text };
+      if (!out.outputFilePaths && !out.outputValues) throw new Error("Meshy returned no recovered output.");
+      return out;
+    },
+  },
+});
 
 // --- Sign In and Account Status ------------------------------------------------------------------------------------
 const CARDS = {

@@ -132,7 +132,12 @@
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
       "pose_mode": "{{params.pose_mode}}",
-      "geometry_resolution": "{{params.geometry_resolution}}"
+      "geometry_resolution": "{{params.geometry_resolution}}",
+      "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
+      "_meshy_node_id": "{{params._meshy_node_id}}",
+      "recovery_id": "{{params.recovery_record_id}}",
+      "start_new": "{{params.start_new}}",
+      "allow_next_paid_step": "{{params.allow_next_paid_step}}"
     },
     "outputs": {
       "mesh": "glb_path"

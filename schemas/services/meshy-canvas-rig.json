@@ -83,6 +83,19 @@
           "label": "Running animation"
         }
       ]
+    },
+    {
+      "type": "text",
+      "key": "recovery_id",
+      "label": "Recover saved task ID",
+      "default": "",
+      "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
+    },
+    {
+      "type": "toggle",
+      "key": "start_new",
+      "label": "Start new if unfinished exists",
+      "default": false
     }
   ],
   "pins": [],
@@ -93,7 +106,9 @@
       "mesh": "{{inputs.mesh}}",
       "height_meters": "{{params.height_meters}}",
       "skeleton_template": "{{params.skeleton_template}}",
-      "animation": "{{params.animation}}"
+      "animation": "{{params.animation}}",
+      "recovery_id": "{{params.recovery_id}}",
+      "start_new": "{{params.start_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

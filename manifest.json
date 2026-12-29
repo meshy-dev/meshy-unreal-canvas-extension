@@ -20,6 +20,8 @@
       "meshy-canvas-animations",
       "meshy-canvas-remesh",
       "meshy-canvas-retexture",
+      "meshy-canvas-runs",
+      "meshy-canvas-recover",
       "meshy-canvas-login",
       "meshy-canvas-status"
     ],
@@ -29,6 +31,7 @@
       "meshyCanvas.remesh",
       "meshyCanvas.retexture",
       "meshyCanvas.animate",
+      "meshyCanvas.recover",
       "meshyCanvas.login",
       "meshyCanvas.status"
     ]

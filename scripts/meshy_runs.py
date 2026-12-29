@@ -1,8 +1,12 @@
-"""What a run needs to pick up a generation Meshy already started, kept until its result is downloaded.
+"""Local records for unfinished Meshy generations, isolated by account, site, and verified card identity.
 
-A generation is paid for when Meshy starts it, so its request_id and task id are written down first and forgotten only
-once the file is on disk. When a run ends in between (a lost connection, Stop, a refused download), the next run of a
-card with the same settings and inputs goes on with that task instead of paying for another. Stdlib only.
+A generation is paid for when Meshy starts it, so its record is kept on disk until its result is delivered.
+Only card kinds whose host canvas and node identifiers have been verified may auto-resume on the exact same
+card and effective inputs (and only when one matching record exists). All other card kinds, legacy records
+without card identifiers, and ambiguous matches require explicit manual selection by the user.
+
+Raw canvas and node identifiers are never stored in plain text or sent to Meshy; only cryptographic hashes are
+persisted locally. Stdlib only.
 """
 from __future__ import annotations
 
@@ -10,48 +14,311 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import secrets
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import meshy_store
 
 KEEP_SECONDS = 30 * 24 * 3600  # how long Meshy answers a repeated request_id with its first task
 NOTICE_SECONDS = 24 * 3600
-MAX_AT_ONCE = 100
 ENDING_SECONDS = 20  # how long a stopped run may take to end: a get_task call and its answer, with some to spare
+
+KIND_LABELS = {
+    "text": "Text to 3D",
+    "image": "Image to 3D",
+    "multiview": "Multi-View to 3D",
+    "imagegen": "Image",
+    "remesh": "Remesh",
+    "retexture": "Retexture",
+    "rig": "Auto-Rig",
+    "animate": "Animate",
+}
+
+TOOL_TO_KIND = {
+    "text_to_3d_preview": "text",
+    "text_to_3d_refine": "text",
+    "image_to_3d": "image",
+    "multi_image_to_3d": "multiview",
+    "text_to_image": "imagegen",
+    "image_to_image": "imagegen",
+    "remesh_model": "remesh",
+    "texture_model": "retexture",
+    "rig_model": "rig",
+    "text_to_motion": "animate",
+    "animate_model": "animate",
+}
+
+STATUS_LABELS = {
+    "running": "In progress",
+    "ready_to_download": "Ready to download",
+    "awaiting_next_step": "Step 1 ready (next paid step not started)",
+    "result_unknown": "Unconfirmed (check workspace)",
+}
+
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
+RESERVED_FILES = frozenset({"notices.json", "legacy-refs.json"})
+
+
+def account_hash(account: str, site: str) -> str:
+    return hashlib.sha256(f"{account}\0{site}".encode("utf-8")).hexdigest()[:24]
+
+
+def card_hash(account: str, site: str, kind: str, canvas_id: str, node_id: str) -> str:
+    payload = f"{account}\0{site}\0{kind}\0{canvas_id}\0{node_id}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def input_hash(kind: str, settings, file_hashes: list[str]) -> str:
+    payload = json.dumps([kind, settings, file_hashes], sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def legacy_key_hash(account: str, settings, file_hashes: list[str]) -> str:
+    """The exact filename prefix used by pre-v2 run records for this account, settings and inputs."""
+    payload = json.dumps([account, settings, file_hashes], sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _runs_root() -> Path:
+    root = meshy_store.state_dir() / "runs"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def account_bucket(account: str, site: str) -> Path:
+    path = _runs_root() / "accounts" / account_hash(account, site)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def uncertain_bucket(site: str) -> Path:
+    site_digest = hashlib.sha256(site.encode("utf-8")).hexdigest()[:16]
+    path = _runs_root() / "uncertain" / site_digest
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _atomic_write(path: Path, data: dict) -> None:
+    part = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.part")
+    part.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    part.replace(path)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _format_time(ts: float) -> str:
+    try:
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (OSError, OverflowError, ValueError, TypeError):
+        return "unknown time"
+
+
+def _infer_kind(steps: dict) -> str:
+    for tool in steps:
+        if tool in TOOL_TO_KIND:
+            return TOOL_TO_KIND[tool]
+    return "unknown"
+
+
+def _infer_state(steps: dict, raw_state: str | None = None) -> str:
+    if raw_state in STATUS_LABELS:
+        if any(not req.get("task_id") for req in steps.values()):
+            return "result_unknown"
+        return raw_state
+    if any(not req.get("task_id") for req in steps.values()):
+        return "result_unknown"
+    return "running"
+
+
+def _lock_path(record_path: Path) -> Path:
+    return record_path.with_suffix(".lock")
+
+
+def _try_lock_file(lock_path: Path):
+    handle = open(lock_path, "a+b")
+    if meshy_store.try_lock(handle):
+        return handle
+    handle.close()
+    return None
+
+
+def _free_lock(handle) -> None:
+    meshy_store.unlock(handle)
+    handle.close()
+
+
+def _is_active(record_path: Path) -> bool:
+    lp = _lock_path(record_path)
+    if not lp.is_file():
+        return False
+    handle = _try_lock_file(lp)
+    if handle is None:
+        return True
+    _free_lock(handle)
+    return False
+
+
+def _tidy_dir(folder: Path) -> None:
+    now = time.time()
+    for path in folder.iterdir():
+        if path.name in RESERVED_FILES or path.is_dir():
+            continue
+        with contextlib.suppress(OSError):
+            if now - path.stat().st_mtime > KEEP_SECONDS:
+                path.unlink()
 
 
 class Run:
-    """One run's record. ``steps`` maps each paid tool the run called to its request, in order: ``arguments`` (with the
-    request_id) until Meshy names the task, then ``task_id``, and ``at``, when the request was made."""
+    """One unfinished run record, either v2 (account+site scoped) or legacy v1 (read-only migration compatible)."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, legacy: bool = False, legacy_refs_dir: Path | None = None):
         self.path = path
+        self.legacy = legacy
+        self._legacy_refs_dir = legacy_refs_dir
+        self.version = 1 if legacy else 2
+        self.id = f"legacy:{path.stem}" if legacy else path.stem
+        self.account_hash: str | None = None
+        self.site: str = ""
+        self.kind: str = "unknown"
+        self.card_key: str | None = None
+        self.input_hash: str = ""
+        self.expected_steps: list[str] = []
+        self.repeatable: bool = False
+        self.makes_model: bool = True
+        self.summary: dict = {}
+        self.created_at: float = 0.0
+        self.updated_at: float = 0.0
+        self.state: str = "running"
+        self.warned_at: float = 0.0
         self.steps: dict[str, dict] = {}
-        self.warned_at = 0.0
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-            self.warned_at = float(value["warned_at"])
-            self.steps = {tool: request for tool, request in value["steps"].items()
-                          if time.time() - request["at"] < KEEP_SECONDS}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
+        self._expired_all = False
+        self._load()
         self.resumed = bool(self.steps)
 
+    def _load(self) -> None:
+        value = _read_json(self.path)
+        if not value:
+            return
+        now = time.time()
+        raw_steps = value.get("steps")
+        if isinstance(raw_steps, dict):
+            valid = {}
+            had_any = False
+            for tool, req in raw_steps.items():
+                if not isinstance(req, dict) or "at" not in req:
+                    continue
+                had_any = True
+                try:
+                    age = now - float(req["at"])
+                except (TypeError, ValueError):
+                    continue
+                if age < KEEP_SECONDS:
+                    valid[tool] = req
+            self.steps = valid
+            if had_any and not valid:
+                self._expired_all = True
+        if self.legacy or value.get("version") != 2:
+            self.legacy = True
+            self.version = 1
+            self.id = f"legacy:{self.path.stem}"
+            self.card_key = None  # Never fabricate a card identifier for legacy records.
+            self.warned_at = float(value.get("warned_at") or 0.0)
+            self.kind = _infer_kind(self.steps)
+            times = [float(req["at"]) for req in self.steps.values() if isinstance(req.get("at"), (int, float))]
+            self.created_at = min(times) if times else 0.0
+            self.updated_at = max(times) if times else self.created_at
+            self.state = _infer_state(self.steps)
+            self.summary = {
+                "label": KIND_LABELS.get(self.kind, self.kind),
+                "detail": "legacy record",
+                "output_kind": "image" if self.kind == "imagegen" else "mesh",
+            }
+            return
+        self.version = 2
+        self.id = str(value.get("id") or self.path.stem)
+        self.account_hash = value.get("account_hash")
+        self.site = str(value.get("site") or "")
+        self.kind = str(value.get("kind") or _infer_kind(self.steps))
+        self.card_key = value.get("card_key") if isinstance(value.get("card_key"), str) and value.get("card_key") else None
+        self.input_hash = str(value.get("input_hash") or "")
+        self.expected_steps = list(value.get("expected_steps") or [])
+        self.repeatable = bool(value.get("repeatable"))
+        self.makes_model = bool(value.get("makes_model", True))
+        self.summary = dict(value.get("summary") or {})
+        self.created_at = float(value.get("created_at") or 0.0)
+        self.updated_at = float(value.get("updated_at") or self.created_at)
+        self.state = _infer_state(self.steps, value.get("state"))
+
+    def is_expired(self) -> bool:
+        if self._expired_all:
+            return True
+        if not self.steps:
+            return True
+        now = time.time()
+        return all(now - float(req.get("at") or 0.0) >= KEEP_SECONDS for req in self.steps.values())
+
+    def has_unconfirmed_step(self) -> bool:
+        return self.state == "result_unknown" or any(not req.get("task_id") for req in self.steps.values())
+
+    def latest_task_id(self) -> str:
+        task_id = ""
+        for req in self.steps.values():
+            if isinstance(req.get("task_id"), str) and req["task_id"]:
+                task_id = req["task_id"]
+        return task_id
+
     def _write(self) -> None:
-        part = self.path.with_suffix(".part")
-        part.write_text(json.dumps({"warned_at": self.warned_at, "steps": self.steps}), encoding="utf-8")
-        part.replace(self.path)
+        self.updated_at = time.time()
+        if self.legacy:
+            # Never add card_key or v2 schema fields to a legacy record.
+            _atomic_write(self.path, {"warned_at": self.warned_at, "steps": self.steps})
+            return
+        _atomic_write(self.path, {
+            "version": 2,
+            "id": self.id,
+            "account_hash": self.account_hash,
+            "site": self.site,
+            "kind": self.kind,
+            "card_key": self.card_key,
+            "input_hash": self.input_hash,
+            "expected_steps": self.expected_steps,
+            "repeatable": self.repeatable,
+            "makes_model": self.makes_model,
+            "summary": self.summary,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "state": self.state,
+            "steps": self.steps,
+        })
 
     def save(self, tool: str, **request) -> None:
-        """Note a step's request, or the task Meshy named for it, which is as old as its request."""
-        request["at"] = self.steps.get(tool, {}).get("at") or time.time()
+        """Persist a step's request or confirmed task_id, keeping its original timestamp."""
+        now = time.time()
+        request["at"] = self.steps.get(tool, {}).get("at") or now
+        if not self.created_at:
+            self.created_at = request["at"]
+        if request.get("task_id") and self.state == "result_unknown":
+            self.state = "running"
         if self.steps.get(tool) != request:
             self.steps[tool] = request
             self._write()
 
+    def set_state(self, state: str) -> None:
+        if self.state != state:
+            self.state = state
+            if not self.legacy:
+                self._write()
+
     def drop(self, tool: str) -> None:
-        """Forget a step, and those after it, which were made from its result."""
         names = list(self.steps)
         if tool in names:
             for name in names[names.index(tool):]:
@@ -59,84 +326,434 @@ class Run:
             self._write()
 
     def drop_task(self, task_id: str) -> None:
-        for tool in [tool for tool, request in self.steps.items() if request.get("task_id") == task_id]:
+        for tool in [tool for tool, req in self.steps.items() if req.get("task_id") == task_id]:
             self.drop(tool)
 
     def forget(self) -> None:
-        self.steps, self.warned_at = {}, 0.0
+        self.steps = {}
+        self.warned_at = 0.0
         self.path.unlink(missing_ok=True)
+        if self.legacy and self._legacy_refs_dir is not None:
+            _remove_legacy_ref(self._legacy_refs_dir, self.id)
 
-    def warned(self) -> bool:
-        """Whether the user was warned about this run in the last day; if not, note that they are now."""
-        if time.time() - self.warned_at < NOTICE_SECONDS:
-            return True
-        self.warned_at = time.time()
-        self._write()
-        return False
+    def describe(self, *, active: bool = False) -> dict:
+        type_label = KIND_LABELS.get(self.kind, self.kind)
+        status_label = "In progress (active)" if active else STATUS_LABELS.get(self.state, self.state)
+        created = _format_time(self.created_at or self.updated_at)
+        detail = str(self.summary.get("detail") or "").strip()
+        task_id = self.latest_task_id()
+        short_id = task_id[-12:] if task_id else self.id[-10:]
+        parts = [type_label, created, status_label]
+        if detail:
+            parts.append(detail[:40])
+        parts.append(short_id)
+        if self.legacy:
+            parts.append("legacy")
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "type_label": type_label,
+            "state": self.state,
+            "status_label": status_label,
+            "created_at": created,
+            "created_ts": self.created_at,
+            "updated_ts": self.updated_at,
+            "detail": detail,
+            "output_kind": self.summary.get("output_kind", "image" if self.kind == "imagegen" else "mesh"),
+            "task_id": task_id,
+            "legacy": self.legacy,
+            "active": active,
+            "awaiting_next_step": self.state == "awaiting_next_step",
+            "result_unknown": self.has_unconfirmed_step(),
+            "label": " · ".join(parts),
+        }
 
 
-def _tidy(folder: Path) -> None:
-    for path in folder.iterdir():
-        with contextlib.suppress(OSError):
-            if time.time() - path.stat().st_mtime > KEEP_SECONDS:
-                path.unlink()
+# --- Free-plan warning ledger (separate from unfinished paid task records) -----------------------------------------
+
+def warned(bucket: Path, notice_key: str) -> bool:
+    """Whether the Free-plan download warning was shown for this key in the last day."""
+    path = bucket / "notices.json"
+    notices = _read_json(path) or {}
+    now = time.time()
+    prev = notices.get(notice_key)
+    if isinstance(prev, (int, float)) and now - prev < NOTICE_SECONDS:
+        return True
+    pruned = {k: v for k, v in notices.items() if isinstance(v, (int, float)) and now - v < NOTICE_SECONDS}
+    pruned[notice_key] = now
+    _atomic_write(path, pruned)
+    return False
 
 
-def _lock(folder: Path, slot: str):
-    """The slot's lock file, locked for this run, or None while another run has it."""
-    handle = open(folder / f"{slot}.lock", "a+b")
-    if meshy_store.try_lock(handle):
-        return handle
-    handle.close()
-    return None
+# --- Legacy record index (account-scoped, never fabricates card_key) -----------------------------------------------
+
+def _read_legacy_refs(bucket: Path) -> dict:
+    return _read_json(bucket / "legacy-refs.json") or {}
 
 
-def _free(handle) -> None:
-    meshy_store.unlock(handle)
-    handle.close()
+def _write_legacy_refs(bucket: Path, refs: dict) -> None:
+    _atomic_write(bucket / "legacy-refs.json", refs)
 
 
-def _left_behind(folder: Path, slots: list[str], pause):
-    """The slot, locked, of a request an ended run left. A run that was just stopped holds on to its own until its last
-    call returns, so a record in use is given ENDING_SECONDS to come free."""
-    slots = [slot for slot in slots if (folder / f"{slot}.json").is_file()]
-    for second in range(ENDING_SECONDS + 1):
-        busy = False
-        for slot in slots:
-            handle = _lock(folder, slot)
-            if not handle:
-                busy = True
-            elif Run(folder / f"{slot}.json").steps:
-                return slot, handle
-            else:
-                _free(handle)
-        if not busy:
-            break
-        if second < ENDING_SECONDS:
+def _remove_legacy_ref(bucket: Path, legacy_id: str) -> None:
+    refs = _read_legacy_refs(bucket)
+    if legacy_id in refs:
+        refs.pop(legacy_id, None)
+        _write_legacy_refs(bucket, refs)
+
+
+def link_legacy_matches(account: str, site: str, kind: str, settings, file_hashes: list[str]) -> list[str]:
+    """Find pre-v2 legacy records cryptographically matching this exact account, settings and inputs, and link them
+    into this account's legacy index without modifying the legacy files or fabricating card identifiers."""
+    root = _runs_root()
+    prefix = legacy_key_hash(account, settings, file_hashes)
+    bucket = account_bucket(account, site)
+    refs = _read_legacy_refs(bucket)
+    matched: list[str] = []
+    changed = False
+    for path in sorted(root.glob(f"{prefix}-*.json")):
+        rec = Run(path, legacy=True, legacy_refs_dir=bucket)
+        if not rec.steps or rec.is_expired():
+            continue
+        matched.append(rec.id)
+        if rec.id not in refs:
+            refs[rec.id] = {
+                "stem": path.stem,
+                "kind": rec.kind if rec.kind != "unknown" else kind,
+                "linked_at": time.time(),
+            }
+            changed = True
+    if changed:
+        _write_legacy_refs(bucket, refs)
+    return matched
+
+
+# --- Listing records for manual selection UI -----------------------------------------------------------------------
+
+def _bucket_runs(bucket: Path) -> list[Run]:
+    out: list[Run] = []
+    if not bucket.is_dir():
+        return out
+    for path in sorted(bucket.glob("*.json")):
+        if path.name in RESERVED_FILES:
+            continue
+        rec = Run(path, legacy=False)
+        if rec.steps and not rec.is_expired():
+            out.append(rec)
+    return out
+
+
+def list_records(account: str | None, site: str, *, kind: str = "all") -> list[dict]:
+    """List unfinished or undelivered records strictly for this confirmed account and site."""
+    if not account:
+        return []
+    bucket = account_bucket(account, site)
+    acct_digest = account_hash(account, site)
+    items: list[dict] = []
+
+    for rec in _bucket_runs(bucket):
+        if rec.account_hash != acct_digest or rec.site != site:
+            continue
+        if kind != "all" and rec.kind != kind:
+            continue
+        items.append(rec.describe(active=_is_active(rec.path)))
+
+    refs = _read_legacy_refs(bucket)
+    root = _runs_root()
+    stale = []
+    for legacy_id, meta in refs.items():
+        stem = meta.get("stem") if isinstance(meta, dict) else None
+        if not isinstance(stem, str) or not SAFE_ID_RE.fullmatch(stem):
+            stale.append(legacy_id)
+            continue
+        path = root / f"{stem}.json"
+        if not path.is_file():
+            stale.append(legacy_id)
+            continue
+        rec = Run(path, legacy=True, legacy_refs_dir=bucket)
+        if not rec.steps or rec.is_expired():
+            stale.append(legacy_id)
+            continue
+        if kind != "all" and rec.kind != kind:
+            continue
+        items.append(rec.describe(active=_is_active(path)))
+    if stale:
+        for sid in stale:
+            refs.pop(sid, None)
+        _write_legacy_refs(bucket, refs)
+
+    items.sort(key=lambda item: (item["updated_ts"], item["id"]), reverse=True)
+    return items
+
+
+# --- Locking and claiming records ----------------------------------------------------------------------------------
+
+def _acquire_with_wait(record_path: Path, pause, *, max_wait: int = ENDING_SECONDS):
+    lp = _lock_path(record_path)
+    for second in range(max_wait + 1):
+        handle = _try_lock_file(lp)
+        if handle is not None:
+            return handle
+        if second < max_wait:
             pause(1)
     return None
 
 
+def _new_record_id() -> str:
+    stamp = datetime.fromtimestamp(time.time(), tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return f"rec_{stamp}_{secrets.token_hex(4)}"
+
+
+def _create_fresh(bucket: Path, *, account_digest: str | None, site: str, kind: str, card_key: str | None,
+                  ih: str, expected_steps: list[str], repeatable: bool, makes_model: bool, summary: dict):
+    rec_id = _new_record_id()
+    path = bucket / f"{rec_id}.json"
+    handle = _try_lock_file(_lock_path(path))
+    if handle is None:
+        raise RuntimeError("Could not lock a new local run record; try again")
+    run = Run(path, legacy=False)
+    run.id = rec_id
+    run.account_hash = account_digest
+    run.site = site
+    run.kind = kind
+    run.card_key = card_key
+    run.input_hash = ih
+    run.expected_steps = list(expected_steps)
+    run.repeatable = repeatable
+    run.makes_model = makes_model
+    run.summary = dict(summary)
+    run.created_at = time.time()
+    run.updated_at = run.created_at
+    run.state = "running"
+    run.resumed = False
+    return run, handle
+
+
+def _ambiguity_message(matches: list[Run], kind: str) -> str:
+    first = matches[0].describe()
+    if len(matches) == 1:
+        return (
+            f"An unfinished Meshy {first['type_label']} task ({first['id']}, {first['created_at']}, "
+            f"{first['status_label']}) with these settings is already saved for this account. "
+            "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
+            f"(or enter {first['id']} in Recover saved task ID), or turn on Start new to pay for a new generation."
+        )
+    return (
+        f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks ({len(matches)}) with these settings "
+        "are saved for this account. Nothing new was started or charged. Open Meshy Recover Task to select "
+        "which one to finish, or turn on Start new to pay for a new generation."
+    )
+
+
 @contextlib.contextmanager
-def claim(key: str, pause=time.sleep):
-    """The record for a run of ``key`` (its card, settings and inputs), this run's alone while it lasts: one an ended
-    run left behind, else a new one. So cards with the same settings that run at once each make their own. ``pause``
-    waits a number of seconds for a record in use, and may raise to give up."""
-    folder = meshy_store.state_dir() / "runs"
-    folder.mkdir(parents=True, exist_ok=True)
-    _tidy(folder)
-    name = hashlib.sha256(key.encode()).hexdigest()
-    slots = [f"{name}-{n}" for n in range(MAX_AT_ONCE)]
-    found = _left_behind(folder, slots, pause)
-    if not found:
-        slots.sort(key=lambda slot: not (folder / f"{slot}.json").is_file())
-        found = next(((slot, handle) for slot in slots if (handle := _lock(folder, slot))), None)
-    if not found:
-        raise RuntimeError("Too many Meshy cards with the same settings are running; wait for one to finish")
-    slot, handle = found
+def prepare_run(
+    *,
+    account: str | None,
+    account_uncertain: bool,
+    site: str,
+    kind: str,
+    card_key: str | None,
+    settings,
+    file_hashes: list[str],
+    expected_steps: list[str],
+    repeatable: bool,
+    makes_model: bool,
+    summary: dict,
+    start_new: bool = False,
+    pause=time.sleep,
+):
+    """Prepare a run record for a card execution.
+
+    - Only a confirmed account + site with a verified ``card_key`` (currently text only) and a single matching
+      unfinished record with the same effective inputs auto-resumes.
+    - When recovery is ambiguous (unverified card kind, missing/invalid card ID, legacy record, multiple matches,
+      or uncertain account with an existing record) and ``start_new`` is False, raises before any paid call.
+    - Unused empty records (e.g. stopped during balance/upload check) are cleaned up on exit.
+    """
+    ih = input_hash(kind, settings, file_hashes)
+
+    # 1. Uncertain account identity (signed in with opaque token, no confirmed subject).
+    if account is None and account_uncertain:
+        bucket = uncertain_bucket(site)
+        _tidy_dir(bucket)
+        existing = [r for r in _bucket_runs(bucket) if r.kind == kind and r.input_hash == ih]
+        if existing and not start_new:
+            raise RuntimeError(
+                "An unfinished Meshy task is saved under a sign-in whose account could not be confirmed. "
+                "The local record is kept so nothing is charged twice: sign in again with the original Meshy "
+                "account, then recover it in Meshy Recover Task."
+            )
+        run, handle = _create_fresh(
+            bucket,
+            account_digest=None,
+            site=site,
+            kind=kind,
+            card_key=None,  # Never auto-resume without a confirmed account.
+            ih=ih,
+            expected_steps=expected_steps,
+            repeatable=repeatable,
+            makes_model=makes_model,
+            summary=summary,
+        )
+        try:
+            yield run, bucket
+        finally:
+            if not run.steps:
+                run.forget()
+            _free_lock(handle)
+        return
+
+    if account is None:
+        # Unauthenticated offline test fallback without a session: never auto-resume, isolate in uncertain bucket.
+        bucket = uncertain_bucket(site)
+        _tidy_dir(bucket)
+        run, handle = _create_fresh(
+            bucket,
+            account_digest=None,
+            site=site,
+            kind=kind,
+            card_key=None,
+            ih=ih,
+            expected_steps=expected_steps,
+            repeatable=repeatable,
+            makes_model=makes_model,
+            summary=summary,
+        )
+        try:
+            yield run, bucket
+        finally:
+            if not run.steps:
+                run.forget()
+            _free_lock(handle)
+        return
+
+    # 2. Confirmed account + site.
+    bucket = account_bucket(account, site)
+    _tidy_dir(bucket)
+    acct_digest = account_hash(account, site)
+
+    if not start_new:
+        legacy_ids = link_legacy_matches(account, site, kind, settings, file_hashes)
+        if legacy_ids:
+            raise RuntimeError(
+                f"Found an unfinished task from an earlier version ({legacy_ids[0]}). "
+                "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
+                "without paying again, or turn on Start new to pay for a new generation."
+            )
+
+    records = [r for r in _bucket_runs(bucket) if r.account_hash == acct_digest and r.site == site]
+
+    # Branch A: Verified card identity (currently text only).
+    if card_key is not None and not start_new:
+        card_matches = [r for r in records if r.kind == kind and r.card_key == card_key and r.input_hash == ih]
+        if len(card_matches) > 1:
+            raise RuntimeError(
+                f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks match this card. "
+                "Nothing new was started or charged. Open Meshy Recover Task to select which one to finish, "
+                "or turn on Start new to pay for a new generation."
+            )
+        if len(card_matches) == 1:
+            target = card_matches[0]
+            handle = _acquire_with_wait(target.path, pause)
+            if handle is None:
+                raise RuntimeError("A run for this card is already in progress. Wait for it to finish, or stop it first.")
+            try:
+                reloaded = Run(target.path, legacy=False)
+                if reloaded.steps and not reloaded.is_expired():
+                    reloaded.resumed = True
+                    yield reloaded, bucket
+                    return
+            finally:
+                _free_lock(handle)
+            # Previous run finished cleanly while we waited -> start a fresh run below.
+
+        # Check for unidentified records (card_key is None) with the same inputs on this account.
+        unidentified = [r for r in records if r.kind == kind and r.card_key is None and r.input_hash == ih]
+        if unidentified:
+            raise RuntimeError(_ambiguity_message(unidentified, kind))
+
+    # Branch B: Unverified card kind or missing/invalid card ID (never auto-resume by params).
+    elif card_key is None and not start_new:
+        input_matches = [r for r in records if r.kind == kind and r.input_hash == ih]
+        if input_matches:
+            raise RuntimeError(_ambiguity_message(input_matches, kind))
+
+    run, handle = _create_fresh(
+        bucket,
+        account_digest=acct_digest,
+        site=site,
+        kind=kind,
+        card_key=card_key,
+        ih=ih,
+        expected_steps=expected_steps,
+        repeatable=repeatable,
+        makes_model=makes_model,
+        summary=summary,
+    )
     try:
-        with contextlib.suppress(OSError):
-            os.utime(folder / f"{slot}.lock")
-        yield Run(folder / f"{slot}.json")
+        yield run, bucket
     finally:
-        _free(handle)
+        if not run.steps:
+            run.forget()
+        _free_lock(handle)
+
+
+@contextlib.contextmanager
+def open_for_recovery(
+    *,
+    account: str | None,
+    site: str,
+    recovery_id: str,
+    expected_kind: str | None = None,
+    pause=time.sleep,
+):
+    """Open a specific unfinished record for strict manual recovery under the current confirmed account and site."""
+    rec_id = recovery_id.strip() if isinstance(recovery_id, str) else ""
+    if not rec_id:
+        raise ValueError("Select an unfinished Meshy task to recover")
+    if not account:
+        raise ValueError("Sign in to a confirmed Meshy account before recovering a saved task")
+
+    bucket = account_bucket(account, site)
+    acct_digest = account_hash(account, site)
+
+    if rec_id.startswith("legacy:"):
+        stem = rec_id[len("legacy:"):]
+        refs = _read_legacy_refs(bucket)
+        if rec_id not in refs or not SAFE_ID_RE.fullmatch(stem):
+            raise ValueError("That saved task was not found under the current Meshy account and site")
+        path = _runs_root() / f"{stem}.json"
+        if not path.is_file():
+            _remove_legacy_ref(bucket, rec_id)
+            raise ValueError("That saved task has expired or is no longer available")
+        is_legacy = True
+    else:
+        if not SAFE_ID_RE.fullmatch(rec_id):
+            raise ValueError("That saved task ID is not valid")
+        path = bucket / f"{rec_id}.json"
+        if not path.is_file():
+            raise ValueError("That saved task was not found under the current Meshy account and site")
+        is_legacy = False
+
+    probe = Run(path, legacy=is_legacy, legacy_refs_dir=bucket if is_legacy else None)
+    if not is_legacy and (probe.account_hash != acct_digest or probe.site != site):
+        raise ValueError("That saved task does not belong to the current Meshy account and site")
+    if not probe.steps or probe.is_expired():
+        raise ValueError("That saved task has expired or is no longer available")
+    if expected_kind and probe.kind != expected_kind:
+        raise ValueError(
+            f"That saved task is a {KIND_LABELS.get(probe.kind, probe.kind)} task, not "
+            f"{KIND_LABELS.get(expected_kind, expected_kind)}. Recover it from Meshy Recover Task or a matching card"
+        )
+
+    handle = _acquire_with_wait(path, pause)
+    if handle is None:
+        raise RuntimeError("That task is already running right now. Wait for it to finish, or stop it first.")
+    try:
+        reloaded = Run(path, legacy=is_legacy, legacy_refs_dir=bucket if is_legacy else None)
+        if not reloaded.steps or reloaded.is_expired():
+            raise ValueError("That saved task already finished or has expired")
+        reloaded.resumed = True
+        yield reloaded, bucket
+    finally:
+        _free_lock(handle)

@@ -155,6 +155,19 @@
           "label": "A-pose"
         }
       ]
+    },
+    {
+      "type": "text",
+      "key": "recovery_id",
+      "label": "Recover saved task ID",
+      "default": "",
+      "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
+    },
+    {
+      "type": "toggle",
+      "key": "start_new",
+      "label": "Start new if unfinished exists",
+      "default": false
     }
   ],
   "pins": [],
@@ -171,7 +184,9 @@
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
       "pose_mode": "{{params.pose_mode}}",
-      "geometry_resolution": "{{params.geometry_resolution}}"
+      "geometry_resolution": "{{params.geometry_resolution}}",
+      "recovery_id": "{{params.recovery_id}}",
+      "start_new": "{{params.start_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

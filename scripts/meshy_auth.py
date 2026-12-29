@@ -243,19 +243,40 @@ def _save(server: dict, client: dict | None, tokens: dict | None, previous: dict
     return session
 
 
-def account_id(session: dict | None = None) -> str | None:
-    """A stable local partition key for the active Meshy account (never a plaintext secret, never used for
-    authorization). Returns None when no account identity can be confirmed."""
+def current_resource(session: dict | None = None) -> str:
+    """The active Meshy MCP endpoint URL (identifies the Meshy site)."""
+    env_url = os.environ.get("MESHY_MCP_URL", "").strip()
+    if env_url:
+        return env_url
+    if isinstance(session, dict) and isinstance(session.get("resource"), str) and session["resource"].strip():
+        return session["resource"].strip()
+    return RESOURCE
+
+
+def account_site(session: dict | None = None, *, resource: str | None = None) -> tuple[str | None, str]:
+    """A stable local partition key for the active Meshy account and its site URL (never a plaintext secret,
+    never used for authorization). Returns ``(None, site)`` when no account identity can be confirmed."""
     key = os.environ.get("MESHY_API_KEY")
     if key:
-        digest = hashlib.sha256(f"{RESOURCE}\0{key}".encode()).hexdigest()
-        return f"key:{digest}"
+        site = (resource or current_resource(None)).strip()
+        digest = hashlib.sha256(f"{site}\0{key}".encode()).hexdigest()
+        return f"key:{digest}", site
     session = meshy_store.load() if session is None else session
+    site = (resource or current_resource(session)).strip()
     uid = session.get("user_id") or _jwt_subject(session.get("access_token"))
     if isinstance(uid, str) and uid.strip():
-        resource = session.get("resource") or RESOURCE
-        return f"user:{resource}:{uid.strip()}"
-    return None
+        session_site = (session.get("resource") or site).strip()
+        if resource and session.get("resource") and session_site != site:
+            return None, site
+        return f"user:{session_site}:{uid.strip()}", session_site
+    return None, site
+
+
+def account_id(session: dict | None = None, *, resource: str | None = None) -> str | None:
+    """A stable local partition key for the active Meshy account (never a plaintext secret, never used for
+    authorization). Returns None when no account identity can be confirmed."""
+    acct, _ = account_site(session, resource=resource)
+    return acct
 
 
 def signed_in(session: dict | None = None) -> bool:

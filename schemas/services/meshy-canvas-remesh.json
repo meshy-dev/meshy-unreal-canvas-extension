@@ -43,7 +43,9 @@
     "inputs": {
       "mesh": "{{inputs.mesh}}",
       "topology": "{{params.topology}}",
-      "target_polycount": "{{params.target_polycount}}"
+      "target_polycount": "{{params.target_polycount}}",
+      "recovery_id": "{{params.recovery_record_id}}",
+      "start_new": "{{params.start_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

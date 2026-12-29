@@ -1,0 +1,39 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-recover",
+  "label": "Meshy Recover Task",
+  "category": "worker",
+  "capabilities": [
+    "meshy-recover"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "text",
+      "key": "recovery_record_id",
+      "label": "Saved task",
+      "default": ""
+    },
+    {
+      "type": "toggle",
+      "key": "allow_next_paid_step",
+      "label": "Approve next paid step",
+      "default": false
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-recover",
+    "inputs": {
+      "recovery_id": "{{params.recovery_record_id}}",
+      "allow_next_paid_step": "{{params.allow_next_paid_step}}"
+    },
+    "outputs": {
+      "mesh": "glb_path",
+      "image": "image_path",
+      "text": "text"
+    }
+  }
+}

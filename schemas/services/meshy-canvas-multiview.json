@@ -106,7 +106,9 @@
       "texture_prompt": "{{params.texture_prompt}}",
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
-      "pose_mode": "{{params.pose_mode}}"
+      "pose_mode": "{{params.pose_mode}}",
+      "recovery_id": "{{params.recovery_record_id}}",
+      "start_new": "{{params.start_new}}"
     },
     "outputs": {
       "mesh": "glb_path"
