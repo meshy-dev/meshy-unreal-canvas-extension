@@ -25,6 +25,8 @@ import meshy_store
 KEEP_SECONDS = 30 * 24 * 3600  # how long Meshy answers a repeated request_id with its first task
 NOTICE_SECONDS = 24 * 3600
 ENDING_SECONDS = 20  # how long a stopped run may take to end: a get_task call and its answer, with some to spare
+CONFIRM_TTL_SECONDS = 15 * 60  # one-time new-run confirmation code validity for built-in cards
+NONCE_KEEP_SECONDS = 30 * 24 * 3600
 
 KIND_LABELS = {
     "text": "Text to 3D",
@@ -59,7 +61,8 @@ STATUS_LABELS = {
 }
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
-RESERVED_FILES = frozenset({"notices.json", "legacy-refs.json"})
+CONFIRM_CODE_RE = re.compile(r"^new-[0-9a-f]{8}$")
+RESERVED_FILES = frozenset({"notices.json", "legacy-refs.json", "confirmations.json", "consumed-nonces.json"})
 
 
 def account_hash(account: str, site: str) -> str:
@@ -385,6 +388,114 @@ def warned(bucket: Path, notice_key: str) -> bool:
     return False
 
 
+# --- One-shot confirmation codes and nonces ------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _short_lock(lock_path: Path, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    handle = None
+    while handle is None:
+        handle = _try_lock_file(lock_path)
+        if handle is None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Local confirmation store is busy; try again in a moment")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        _free_lock(handle)
+
+
+def issue_confirm_new(bucket: Path, *, account_digest: str, site: str, kind: str, ih: str) -> str:
+    """Issue a short-lived, single-use confirmation code bound to (account, site, kind, input_hash)."""
+    path = bucket / "confirmations.json"
+    with _short_lock(bucket / "confirmations.lock"):
+        data = _read_json(path) or {}
+        now = time.time()
+        pruned = {
+            k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("issued_at") or 0.0) <= CONFIRM_TTL_SECONDS
+        }
+        code = f"new-{secrets.token_hex(4)}"
+        while code in pruned:
+            code = f"new-{secrets.token_hex(4)}"
+        pruned[code] = {
+            "account_hash": account_digest,
+            "site": site,
+            "kind": kind,
+            "input_hash": ih,
+            "issued_at": now,
+            "consumed": False,
+        }
+        if len(pruned) > 32:
+            keep = sorted(pruned.items(), key=lambda kv: float(kv[1].get("issued_at") or 0.0), reverse=True)[:32]
+            pruned = dict(keep)
+        _atomic_write(path, pruned)
+    return code
+
+
+def consume_confirm_new(bucket: Path, code: str, *, account_digest: str, site: str, kind: str, ih: str) -> None:
+    """Atomically validate and consume a worker-issued one-time new-run confirmation code."""
+    clean = code.strip() if isinstance(code, str) else ""
+    if not CONFIRM_CODE_RE.fullmatch(clean):
+        raise ValueError(
+            "That one-time new-run code is not valid. Clear One-time new-run code for normal runs, "
+            "or run with it empty to receive a fresh code."
+        )
+    path = bucket / "confirmations.json"
+    with _short_lock(bucket / "confirmations.lock"):
+        data = _read_json(path) or {}
+        entry = data.get(clean)
+        now = time.time()
+        if not isinstance(entry, dict):
+            raise ValueError(
+                "That one-time new-run code is not valid or has expired. Clear One-time new-run code, "
+                "or run with it empty to receive a fresh code."
+            )
+        if entry.get("consumed"):
+            raise ValueError(
+                f"That one-time new-run code ({clean}) has already been used. Nothing new was started or charged: "
+                "clear One-time new-run code, or open Meshy Recover Task to finish an unfinished task."
+            )
+        if now - float(entry.get("issued_at") or 0.0) > CONFIRM_TTL_SECONDS:
+            raise ValueError(
+                f"That one-time new-run code ({clean}) has expired. Clear One-time new-run code, "
+                "or run with it empty to receive a fresh code."
+            )
+        if (entry.get("account_hash") != account_digest or entry.get("site") != site
+                or entry.get("kind") != kind or entry.get("input_hash") != ih):
+            raise ValueError(
+                f"That one-time new-run code ({clean}) does not match this account, card type, or settings. "
+                "Nothing new was started or charged."
+            )
+        entry["consumed"] = True
+        entry["consumed_at"] = now
+        _atomic_write(path, data)
+
+
+def consume_one_shot_nonce(bucket: Path, token: str, *, scope: str) -> None:
+    """Atomically record a client-generated one-shot confirmation nonce so it can never be replayed."""
+    clean = token.strip() if isinstance(token, str) else ""
+    if not clean or len(clean) > 128 or "{{" in clean or "}}" in clean:
+        raise ValueError("A fresh one-time confirmation is required before proceeding.")
+    path = bucket / "consumed-nonces.json"
+    key = f"{scope}:{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:32]}"
+    with _short_lock(bucket / "consumed-nonces.lock"):
+        data = _read_json(path) or {}
+        now = time.time()
+        pruned = {
+            k: v for k, v in data.items()
+            if isinstance(v, (int, float)) and now - float(v) < NONCE_KEEP_SECONDS
+        }
+        if key in pruned:
+            raise ValueError(
+                "That one-time confirmation has already been used. Nothing new was started or charged: "
+                "confirm again explicitly if you want to proceed."
+            )
+        pruned[key] = now
+        _atomic_write(path, pruned)
+
+
 # --- Legacy record index (account-scoped, never fabricates card_key) -----------------------------------------------
 
 def _read_legacy_refs(bucket: Path) -> dict:
@@ -529,19 +640,25 @@ def _create_fresh(bucket: Path, *, account_digest: str | None, site: str, kind: 
     return run, handle
 
 
-def _ambiguity_message(matches: list[Run], kind: str) -> str:
+def _ambiguity_message(matches: list[Run], kind: str, confirm_code: str = "") -> str:
     first = matches[0].describe()
+    new_hint = (
+        f" To pay for a new generation instead, enter {confirm_code} in One-time new-run code "
+        "(valid once), or check Start new once on custom cards."
+        if confirm_code
+        else " To pay for a new generation instead, confirm Start new once."
+    )
     if len(matches) == 1:
         return (
             f"An unfinished Meshy {first['type_label']} task ({first['id']}, {first['created_at']}, "
             f"{first['status_label']}) with these settings is already saved for this account. "
             "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
-            f"(or enter {first['id']} in Recover saved task ID), or turn on Start new to pay for a new generation."
+            f"(or enter {first['id']} in Recover saved task ID).{new_hint}"
         )
     return (
         f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks ({len(matches)}) with these settings "
         "are saved for this account. Nothing new was started or charged. Open Meshy Recover Task to select "
-        "which one to finish, or turn on Start new to pay for a new generation."
+        f"which one to finish.{new_hint}"
     )
 
 
@@ -559,25 +676,31 @@ def prepare_run(
     repeatable: bool,
     makes_model: bool,
     summary: dict,
-    start_new: bool = False,
+    confirm_new: str = "",
+    start_new_token: str = "",
     pause=time.sleep,
 ):
     """Prepare a run record for a card execution.
 
     - Only a confirmed account + site with a verified ``card_key`` (currently text only) and a single matching
       unfinished record with the same effective inputs auto-resumes.
-    - When recovery is ambiguous (unverified card kind, missing/invalid card ID, legacy record, multiple matches,
-      or uncertain account with an existing record) and ``start_new`` is False, raises before any paid call.
-    - Unused empty records (e.g. stopped during balance/upload check) are cleaned up on exit.
+    - Explicit new-run overrides require a single-use ``confirm_new`` code (built-in cards) or one-shot
+      ``start_new_token`` nonce (custom cards), atomically consumed before creating. Bare persistent booleans
+      are never accepted.
+    - When recovery is ambiguous and no fresh one-shot override is supplied, raises before any paid call.
     """
     ih = input_hash(kind, settings, file_hashes)
+    clean_confirm = confirm_new.strip() if isinstance(confirm_new, str) else ""
+    clean_token = start_new_token.strip() if isinstance(start_new_token, str) else ""
 
     # 1. Uncertain account identity (signed in with opaque token, no confirmed subject).
     if account is None and account_uncertain:
+        if clean_confirm or clean_token:
+            raise ValueError("Sign in to a confirmed Meshy account before confirming a new generation.")
         bucket = uncertain_bucket(site)
         _tidy_dir(bucket)
         existing = [r for r in _bucket_runs(bucket) if r.kind == kind and r.input_hash == ih]
-        if existing and not start_new:
+        if existing:
             raise RuntimeError(
                 "An unfinished Meshy task is saved under a sign-in whose account could not be confirmed. "
                 "The local record is kept so nothing is charged twice: sign in again with the original Meshy "
@@ -604,6 +727,8 @@ def prepare_run(
         return
 
     if account is None:
+        if clean_confirm or clean_token:
+            raise ValueError("Sign in to a confirmed Meshy account before confirming a new generation.")
         # Unauthenticated offline test fallback without a session: never auto-resume, isolate in uncertain bucket.
         bucket = uncertain_bucket(site)
         _tidy_dir(bucket)
@@ -632,25 +757,35 @@ def prepare_run(
     _tidy_dir(bucket)
     acct_digest = account_hash(account, site)
 
-    if not start_new:
+    explicit_new = False
+    if clean_confirm:
+        consume_confirm_new(bucket, clean_confirm, account_digest=acct_digest, site=site, kind=kind, ih=ih)
+        explicit_new = True
+    elif clean_token:
+        consume_one_shot_nonce(bucket, clean_token, scope="start_new")
+        explicit_new = True
+
+    if not explicit_new:
         legacy_ids = link_legacy_matches(account, site, kind, settings, file_hashes)
         if legacy_ids:
+            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
             raise RuntimeError(
                 f"Found an unfinished task from an earlier version ({legacy_ids[0]}). "
                 "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
-                "without paying again, or turn on Start new to pay for a new generation."
+                f"without paying again, or enter {code} in One-time new-run code (valid once) / check Start new once."
             )
 
     records = [r for r in _bucket_runs(bucket) if r.account_hash == acct_digest and r.site == site]
 
     # Branch A: Verified card identity (currently text only).
-    if card_key is not None and not start_new:
+    if card_key is not None and not explicit_new:
         card_matches = [r for r in records if r.kind == kind and r.card_key == card_key and r.input_hash == ih]
         if len(card_matches) > 1:
+            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
             raise RuntimeError(
                 f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks match this card. "
                 "Nothing new was started or charged. Open Meshy Recover Task to select which one to finish, "
-                "or turn on Start new to pay for a new generation."
+                f"or check Start new once (one-time code: {code})."
             )
         if len(card_matches) == 1:
             target = card_matches[0]
@@ -670,13 +805,15 @@ def prepare_run(
         # Check for unidentified records (card_key is None) with the same inputs on this account.
         unidentified = [r for r in records if r.kind == kind and r.card_key is None and r.input_hash == ih]
         if unidentified:
-            raise RuntimeError(_ambiguity_message(unidentified, kind))
+            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
+            raise RuntimeError(_ambiguity_message(unidentified, kind, code))
 
     # Branch B: Unverified card kind or missing/invalid card ID (never auto-resume by params).
-    elif card_key is None and not start_new:
+    elif card_key is None and not explicit_new:
         input_matches = [r for r in records if r.kind == kind and r.input_hash == ih]
         if input_matches:
-            raise RuntimeError(_ambiguity_message(input_matches, kind))
+            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
+            raise RuntimeError(_ambiguity_message(input_matches, kind, code))
 
     run, handle = _create_fresh(
         bucket,

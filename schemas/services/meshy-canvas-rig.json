@@ -92,10 +92,11 @@
       "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
     },
     {
-      "type": "toggle",
-      "key": "start_new",
-      "label": "Start new if unfinished exists",
-      "default": false
+      "type": "text",
+      "key": "confirm_new",
+      "label": "One-time new-run code",
+      "default": "",
+      "placeholder": "Optional: paste a one-time code shown when an unfinished task exists"
     }
   ],
   "pins": [],
@@ -108,7 +109,7 @@
       "skeleton_template": "{{params.skeleton_template}}",
       "animation": "{{params.animation}}",
       "recovery_id": "{{params.recovery_id}}",
-      "start_new": "{{params.start_new}}"
+      "confirm_new": "{{params.confirm_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

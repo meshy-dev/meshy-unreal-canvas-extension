@@ -14,9 +14,10 @@
   and other canvases never claim another card's task.
 - **Meshy Recover Task** card and in-card manual recovery controls across all eight card types: list and
   select unfinished tasks for your current account with task type, timestamp and status, without ever
-  creating a new first step or silently entering a second paid step. Built-in cards also expose
-  **Recover saved task ID** and **Start new if unfinished exists** so normal first runs stay unblocked
-  while ambiguous retries never charge twice.
+  creating a new first step or silently entering a second paid step. Explicit new-run overrides and
+  next-step approvals are strictly single-use (ephemeral one-shot confirmations on custom cards and
+  one-time confirmation codes on built-in cards) so retries, double-clicks, record switches, refreshes,
+  copies, or reopened canvases never reuse a prior paid approval.
 - Before a generation spends credits or uploads anything, the card compares your balance with Meshy's
   current prices and stops with both numbers if it is short. If credits run short between the two steps of
   a run, the card says that the first one is kept, and the next run goes on from it. Meshy Text to 3D,

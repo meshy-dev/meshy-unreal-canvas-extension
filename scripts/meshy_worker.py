@@ -80,12 +80,26 @@ def _recovery_id(job: dict) -> str:
     return value
 
 
-def _start_new(job: dict) -> bool:
-    return _flag(job.get("start_new"), False)
+def _clean_token(value) -> str:
+    text = _text(value)
+    if not text or "{{" in text or "}}" in text:
+        return ""
+    return text
 
 
-def _allow_next_paid_step(job: dict) -> bool:
-    return _flag(job.get("allow_next_paid_step"), False)
+def _confirm_new(job: dict) -> str:
+    return _clean_token(job.get("confirm_new"))
+
+
+def _start_new_token(job: dict) -> str:
+    return _clean_token(job.get("start_new_token"))
+
+
+def _next_step_approval(job: dict) -> tuple[bool, str, str]:
+    allow = _flag(job.get("allow_next_paid_step"), False)
+    bound_rec = _clean_token(job.get("next_step_record_id"))
+    token = _clean_token(job.get("next_step_token"))
+    return allow, bound_rec, token
 
 
 def _short_detail(text: str | None) -> str:
@@ -465,7 +479,8 @@ class Jobs:
             repeatable=repeatable,
             makes_model=model,
             summary=meta,
-            start_new=_start_new(self.job),
+            confirm_new=_confirm_new(self.job),
+            start_new_token=_start_new_token(self.job),
             pause=pause,
         ) as (self.run, self.bucket):
             self.notice_key = card_key or meshy_runs.input_hash(kind, settings, file_hashes)
@@ -1182,11 +1197,30 @@ class Jobs:
         items = meshy_runs.list_records(acct, site, kind=kind)
         return {"runs": items, "text": f"{len(items)} unfinished task(s)" if items else "No unfinished tasks"}
 
+    def _verify_next_step_approval(self, allow_next: bool, bound_rec: str, token: str) -> bool:
+        """Validate and atomically consume a one-shot next-step approval bound to this exact record."""
+        if not allow_next:
+            return False
+        if not bound_rec or not token:
+            raise ValueError(
+                "Approve next paid step requires a fresh one-time confirmation bound to this task. "
+                "Re-select the task and check Approve next paid step again."
+            )
+        if bound_rec != self.run.id:
+            raise ValueError(
+                "That next-step approval belongs to another task and does not match the selected record. "
+                "Nothing was charged: confirm Approve next paid step again for this task."
+            )
+        meshy_runs.consume_one_shot_nonce(self.bucket, token, scope="next_step")
+        return True
+
     def recover(self, *, expected_kind: str | None = None) -> dict:
         """Strictly recover one saved Meshy task under the current confirmed account and site. Never creates a new
-        first step and never silently enters a next paid step unless explicitly approved."""
+        first step and never silently enters a next paid step unless explicitly approved with a one-shot token."""
         rec_id = _recovery_id(self.job)
-        allow_next = _allow_next_paid_step(self.job)
+        if rec_id and (_confirm_new(self.job) or _start_new_token(self.job)):
+            raise ValueError("Clear either Recover saved task ID or One-time new-run code before running")
+        allow_next, bound_rec, next_token = _next_step_approval(self.job)
         acct, site, self.account_uncertain = self._account(interactive=True)
         self.recovering = True
 
@@ -1231,8 +1265,10 @@ class Jobs:
                     out = self.deliver(task, "meshy.glb")
                     self.run.forget()
                     return {**out, "text": f"Recovered {type_label} ({task['task_id']})"}
+                approved = self._verify_next_step_approval(allow_next, bound_rec, next_token) \
+                    if "text_to_3d_refine" in self.run.expected_steps else False
                 task = self.pick_up("text_to_3d_preview", "Preview", 0.03, 0.5)
-                if "text_to_3d_refine" in self.run.expected_steps and allow_next:
+                if approved:
                     refine_args = dict(self.run.summary.get("next_step_args") or {})
                     self.costs = {"text_to_3d_refine": lambda answer: _price(answer, "prices", "text_to_3d_refine")}
                     task = self.step("text_to_3d_refine", {"preview_task_id": task["task_id"], **refine_args},
@@ -1248,8 +1284,9 @@ class Jobs:
                     self.run.forget()
                     return {"glb_path": str(glb), "task_id": task["task_id"],
                             "text": f"Recovered {type_label} ({task['task_id']})"}
+                approved = self._verify_next_step_approval(allow_next, bound_rec, next_token)
                 made = self.pick_up("text_to_motion", "Motion", 0.03, 0.5)
-                if not allow_next:
+                if not approved:
                     self.run.set_state("awaiting_next_step")
                     raise RuntimeError(
                         f"Step 1 (Motion, task {made['task_id']}) is finished and kept. The next paid step "

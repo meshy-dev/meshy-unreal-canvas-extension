@@ -71,6 +71,7 @@ function renderTemplate(template, params, inputs) {
 let activeAccount = "acct-e2e-a";
 let activeSite = "https://mcp.meshy.ai/mcp";
 let stopOnTool = "";
+let forceCreateOutcome = "";
 let runCounter = 0;
 
 function callPythonWorker(schemaId, body = {}) {
@@ -95,6 +96,7 @@ function callPythonWorker(schemaId, body = {}) {
     account: activeAccount,
     site: activeSite,
     stop_on_tool: stopOnTool,
+    force_create_outcome: forceCreateOutcome,
   };
   const py = `
 import base64, io, json, struct, sys
@@ -141,6 +143,8 @@ class MockClient:
         self.resource = cfg["site"]
     def call(self, name, arguments):
         srv["calls"].append([name, dict(arguments)])
+        if cfg["force_create_outcome"] == "RESULT_UNKNOWN" and name in ("image_to_3d", "multi_image_to_3d", "text_to_3d_preview", "text_to_3d_refine", "text_to_image", "image_to_image", "texture_model", "remesh_model", "rig_model", "animate_model", "text_to_motion"):
+            return {"task_id": "", "status": "RESULT_UNKNOWN"}
         if cfg["stop_on_tool"] and name == cfg["stop_on_tool"]:
             self.job.stopped = True
         if name == "create_upload":
@@ -374,7 +378,8 @@ try {
   const recordOpt = selects[0].props.options.find((o) => o.value && o.label.includes("Image"));
   assert.ok(recordOpt, `Expected Image record in dropdown, got: ${JSON.stringify(selects[0].props.options)}`);
   selects[0].props.onChange(recordOpt.value);
-  assert.equal(recoverNode.params.recovery_record_id, recordOpt.value);
+  // Selection must stay ephemeral (never serialized into persistent node.params).
+  assert.equal(recoverNode.params.recovery_record_id, undefined);
 
   // Recover via built-in imagegen card using the selected recovery_id -> 0 creates, delivers real PNG file.
   before = getCreateCount();
@@ -400,13 +405,17 @@ try {
   await findNodes(tree, (n) => n.type === "button" && typeof n.props?.onClick === "function")[0].props.onClick();
   hooks.reset();
   tree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
-  const meshOpt = findNodes(tree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect")[0].props.options.find((o) => o.value && o.label.includes("Image to 3D"));
+  const meshSelect = findNodes(tree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect")[0];
+  const meshOpt = meshSelect.props.options.find((o) => o.value && o.label.includes("Image to 3D"));
   assert.ok(meshOpt, "Expected Image to 3D record in RecoverEditor dropdown");
-  recoverNode.params.recovery_record_id = meshOpt.value;
+  meshSelect.props.onChange(meshOpt.value);
+  assert.equal(recoverNode.params.recovery_record_id, undefined);
   before = getCreateCount();
   const recoveredMesh = await recoverDef.adapter.run({ node: recoverNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
   resumedCreates += getCreateCount() - before;
   assert.ok(fs.existsSync(recoveredMesh.outputFilePaths["output.glb"]));
+  // After recovery succeeds, ephemeral selection is cleared so re-running does not reuse a finished ID.
+  await assert.rejects(() => recoverDef.adapter.run({ node: recoverNode, inputs: {}, canvasId: "REAL_CANVAS_1" }));
 
   // 4) Custom card in-place RecoverySection (MultiViewEditor) + account switch isolation in UI.
   const mvDef = registeredKinds.get("meshyCanvas.multiview");
@@ -447,21 +456,110 @@ try {
   assert.ok(mvRecSelect, "MultiViewEditor RecoverySection must list unfinished Multi-View task");
   const mvOpt = mvRecSelect.props.options.find((o) => o.value && o.label.includes("Multi-View"));
   mvRecSelect.props.onChange(mvOpt.value);
-  assert.equal(mvNode.params.recovery_record_id, mvOpt.value);
+  assert.equal(mvNode.params.recovery_record_id, undefined);
+  // Copying mvNode while mvOpt is selected in runtime state MUST NOT let the copy inherit the selection.
+  const mvCopy = { ...mvNode, id: "MV_COPY_NODE", params: JSON.parse(JSON.stringify(mvNode.params)) };
+  before = getCreateCount();
+  await assert.rejects(() => mvDef.adapter.run({ node: mvCopy, inputs: {}, canvasId: "REAL_CANVAS_1" }), /Wire two to four views/);
+  failedSelectionCreates += getCreateCount() - before;
+
   before = getCreateCount();
   const recoveredMv = await mvDef.adapter.run({ node: mvNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
   resumedCreates += getCreateCount() - before;
   assert.ok(fs.existsSync(recoveredMv.outputFilePaths["output.glb"]));
 
-  // 5) Zero leak check on recorded MCP calls.
+  // 5) One-shot consent checks in serialized UI -> worker flow:
+  // 5a) Text card: arm Start new once -> RESULT_UNKNOWN -> retry MUST NOT reuse Start new once (0 creates).
+  const onceNode = textDef.factory();
+  onceNode.id = "ONCE_TEXT_NODE";
+  onceNode.params = { ...onceNode.params, prompt: "once-unknown-prompt", should_texture: false };
+  nodeStore.set(onceNode.id, onceNode);
+  renderedState.clear();
+  hooks.reset();
+  let onceTree = textDef.editor({ node: onceNode, canvasId: "REAL_CANVAS_1" });
+  const startNewBox = findNodes(onceTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
+  assert.ok(startNewBox, "TextEditor must render one-shot Start new once checkbox");
+  startNewBox.props.onChange(true);
+  assert.equal(onceNode.params.start_new, undefined, "start_new must never persist in node.params");
+  forceCreateOutcome = "RESULT_UNKNOWN";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: onceNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
+  activeCreates += getCreateCount() - before;
+  forceCreateOutcome = "";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: onceNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
+  failedSelectionCreates += getCreateCount() - before;
+
+  // 5b) Two-step TextEditor RecoverySection: approve Step 2 on rec_1, then switch to rec_2 -> Step 2 NOT created on rec_2!
+  const twoNode = textDef.factory();
+  twoNode.id = "TWO_STEP_NODE";
+  nodeStore.set(twoNode.id, twoNode);
+  stopOnTool = "get_task";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: { ...twoNode, params: { ...twoNode.params, prompt: "two-a", should_texture: true } }, inputs: {}, canvasId: "REAL_CANVAS_1" }));
+  await assert.rejects(() => textDef.adapter.run({ node: { ...twoNode, params: { ...twoNode.params, prompt: "two-b", should_texture: true } }, inputs: {}, canvasId: "REAL_CANVAS_1" }));
+  activeCreates += getCreateCount() - before;
+  stopOnTool = "";
+
+  renderedState.clear();
+  hooks.reset();
+  let twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
+  await findNodes(twoTree, (n) => n.type === "button" && typeof n.props?.onClick === "function")[0].props.onClick();
+  hooks.reset();
+  twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
+  const twoSel = findNodes(twoTree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect").find((s) => s.props.options.some((o) => o.label.includes("two-a")));
+  const twoOpts = twoSel.props.options.filter((o) => o.value && (o.label.includes("two-a") || o.label.includes("two-b")));
+  assert.equal(twoOpts.length, 2);
+  twoSel.props.onChange(twoOpts[0].value);
+  hooks.reset();
+  twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
+  const approveBox = findNodes(twoTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Approve next paid step"))[0];
+  assert.ok(approveBox, "TextEditor must render one-shot Approve next paid step checkbox");
+  approveBox.props.onChange(true);
+  assert.equal(twoNode.params.allow_next_paid_step, undefined, "allow_next_paid_step must never persist in node.params");
+  // Switch dropdown directly to the other two-step record: approval MUST be cleared!
+  twoSel.props.onChange(twoOpts[1].value);
+  before = getCreateCount();
+  const previewOnly = await textDef.adapter.run({ node: twoNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
+  resumedCreates += getCreateCount() - before; // 0 Step-2 creates!
+  assert.ok(fs.existsSync(previewOnly.outputFilePaths["output.glb"]));
+
+  // 5c) Legacy saved node.params with start_new=true / allow_next_paid_step=true / recovery_record_id MUST be ignored.
+  const legacySavedNode = {
+    id: "LEGACY_SAVED_NODE",
+    pins: [],
+    params: {
+      prompt: "legacy-saved-params",
+      should_texture: false,
+      start_new: true,
+      allow_next_paid_step: true,
+      recovery_record_id: "rec_bogus",
+      _meshy_start_new_token: "once-forged",
+    },
+  };
+  stopOnTool = "get_task";
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: legacySavedNode, inputs: {}, canvasId: "REAL_CANVAS_1" }));
+  activeCreates += getCreateCount() - before;
+  stopOnTool = "";
+  // Retry auto-resumes with 0 creates (proving persisted start_new: true and forged token were stripped/ignored).
+  before = getCreateCount();
+  const resumedLegacy = await textDef.adapter.run({ node: legacySavedNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
+  resumedCreates += getCreateCount() - before;
+  assert.ok(fs.existsSync(resumedLegacy.outputFilePaths["output.glb"]));
+
+  // 6) Zero leak check on recorded MCP calls.
   const srvDump = fs.readFileSync(SERVER_STATE, "utf8");
-  for (const forbidden of ["REAL_CANVAS_1", "REAL_NODE_1", "REAL_NODE_2", "SPOOFED_CANVAS", "SPOOFED_NODE", "_meshy_canvas_id", "_meshy_node_id", "recovery_id", "start_new"]) {
+  for (const forbidden of [
+    "REAL_CANVAS_1", "REAL_NODE_1", "REAL_NODE_2", "SPOOFED_CANVAS", "SPOOFED_NODE",
+    "_meshy_canvas_id", "_meshy_node_id", "recovery_id", "confirm_new", "start_new", "start_new_token", "next_step_token",
+  ]) {
     assert.ok(!srvDump.includes(forbidden), `MCP request leaked ${forbidden}`);
   }
 
   assert.equal(resumedCreates, 0, "Resumed creates must be 0");
   assert.equal(failedSelectionCreates, 0, "Failed selection creates must be 0");
-  assert.equal(activeCreates, 5, "Active new creates must equal exact expected count");
+  assert.equal(activeCreates, 9, "Active new creates must equal exact expected count");
   console.log(JSON.stringify({
     ok: true,
     active_new_creates: activeCreates,

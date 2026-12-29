@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -482,12 +483,13 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         server = CountingServer()
         fields = {"prompt": "sunset mountain", "aspect_ratio": "16:9"}
         self.stop_on(server, "get_task", "imagegen", fields)
-        # Same-params new/copied card without start_new stops safely (0 creates).
-        with self.assertRaises(RuntimeError):
+        # Same-params new/copied card without confirmation stops safely (0 creates) and provides a one-time code.
+        with self.assertRaises(RuntimeError) as caught:
             self.run_job("imagegen", fields, server)
         self.assertEqual(server.create_count(), 1)
-        # With explicit start_new=True, creates a second independent generation while keeping #1 intact.
-        res2, _, _ = self.run_job("imagegen", {**fields, "start_new": True}, server)
+        code = re.search(r"\b(new-[0-9a-f]{8})\b", str(caught.exception)).group(1)
+        # With the one-time code, creates a second independent generation while keeping #1 intact.
+        res2, _, _ = self.run_job("imagegen", {**fields, "confirm_new": code}, server)
         self.assertEqual(res2["task_id"], "text_to_image-2")
         self.assertEqual(server.create_count(), 2)
         pending = self.list_runs("imagegen")
@@ -603,8 +605,8 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         ids = {"_meshy_canvas_id": "c-dup", "_meshy_node_id": "n-dup"}
         fields = {"prompt": "marble statue", "should_texture": False, **ids}
         self.stop_on(server, "get_task", "text", fields)
-        # Create a second unfinished record for the same card via explicit start_new.
-        self.stop_on(server, "get_task", "text", {**fields, "start_new": True})
+        # Create a second unfinished record for the same card via one-shot start_new_token.
+        self.stop_on(server, "get_task", "text", {**fields, "start_new_token": "once-dup-2"})
         pending = self.list_runs("text")
         self.assertEqual(len(pending), 2)
         self.assertNotEqual(pending[0]["id"], pending[1]["id"])
@@ -736,7 +738,12 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         self.assertEqual(server2.create_count(), 1)
         rec_id2 = self.list_runs("text")[0]["id"]
         res_refined, _, _ = self.run_job(
-            "recover", {"recovery_id": rec_id2, "allow_next_paid_step": True}, server2
+            "recover", {
+                "recovery_id": rec_id2,
+                "allow_next_paid_step": True,
+                "next_step_record_id": rec_id2,
+                "next_step_token": "once-next-text-2",
+            }, server2
         )
         # Step 1 was NOT re-created; only the explicitly approved step 2 (refine) was created.
         self.assertEqual([n for n, _ in server2.calls if n in CREATE_TOOLS],
@@ -755,7 +762,12 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         self.assertEqual(server3.create_count(), 1)
         # Explicit opt-in runs step 2 using saved motion_task_id.
         res_anim, _, _ = self.run_job(
-            "recover", {"recovery_id": rec_id3, "allow_next_paid_step": True}, server3
+            "recover", {
+                "recovery_id": rec_id3,
+                "allow_next_paid_step": True,
+                "next_step_record_id": rec_id3,
+                "next_step_token": "once-next-anim-3",
+            }, server3
         )
         self.assertEqual([n for n, _ in server3.calls if n in CREATE_TOOLS], ["text_to_motion", "animate_model"])
         self.assertEqual(res_anim["task_id"], "animate_model-2")

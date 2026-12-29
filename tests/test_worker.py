@@ -702,7 +702,14 @@ class RecoveryTests(WorkerCase):
         listed = self.run_on(server, "runs", {"kind": kind})["runs"]
         self.assertTrue(listed, f"expected an unfinished {kind} record")
         rec_id = listed[0]["id"]
-        extra = {"recovery_id": rec_id, **({"allow_next_paid_step": True} if allow_next else {})}
+        extra = {
+            "recovery_id": rec_id,
+            **({
+                "allow_next_paid_step": True,
+                "next_step_record_id": rec_id,
+                "next_step_token": f"once-step-{self.runs}-{rec_id}",
+            } if allow_next else {}),
+        }
         return self.run_on(server, kind, {**(fields or self.fields(kind)), **extra}, clock)
 
     def run_on(self, server, kind, fields=None, clock=None):
