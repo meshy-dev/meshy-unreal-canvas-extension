@@ -289,9 +289,9 @@ class StaleConsentRegressionTests(unittest.TestCase):
         self.assertEqual(server.create_count(), 0)
 
         # Issue an account-and-kind-bound one-shot token locally via runs().
-        issued, _ = self.run_job("runs", {"kind": "text", "issue_start_new": True}, server)
-        tok = issued.get("start_new_token", "")
-        self.assertTrue(tok.startswith("once-"), f"Expected worker-issued start_new_token, got {issued}")
+        issued, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True}, server)
+        tok = json.loads(issued["payload"]).get("start_new_token", "")
+        self.assertTrue(tok.startswith("once-"))
 
         # Account B cannot use Account A's unconsumed start_new_token (0 creates).
         self.sign_in("acct-b")
@@ -329,8 +329,8 @@ class StaleConsentRegressionTests(unittest.TestCase):
         ids = {"_meshy_canvas_id": "c-2", "_meshy_node_id": "n-2"}
         self.stop_on(server, "get_task", "text", {"prompt": "chest-1", "should_texture": True, **ids})
         self.stop_on(server, "get_task", "text", {"prompt": "chest-2", "should_texture": True, **ids})
-        listed, _ = self.run_job("runs", {"kind": "text"}, server)
-        rec1, rec2 = listed["runs"][0]["id"], listed["runs"][1]["id"]
+        listed, _ = self.run_job("runs", {"card_kind": "text"}, server)
+        rec1, rec2 = [r["id"] for r in json.loads(listed["payload"])["runs"]]
         self.assertEqual(server.create_count(), 2)
 
         # Bare boolean allow_next_paid_step=True without matching record_id + one-shot token -> REJECTED (0 creates).
@@ -372,8 +372,8 @@ class StaleConsentRegressionTests(unittest.TestCase):
         server = Server()
         self.stop_on(server, "get_task", "text", {"prompt": "shield", "should_texture": True,
                                                    "_meshy_canvas_id": "c-1", "_meshy_node_id": "n-1"})
-        listed, _ = self.run_job("runs", {"kind": "text"}, server)
-        rec_id = listed["runs"][0]["id"]
+        listed, _ = self.run_job("runs", {"card_kind": "text"}, server)
+        rec_id = json.loads(listed["payload"])["runs"][0]["id"]
         self.assertEqual(server.create_count(), 1)
 
         # Passing legacy recovery_id or allow_next_paid_step to any of the 5 custom generation handlers MUST fail closed (0 creates).

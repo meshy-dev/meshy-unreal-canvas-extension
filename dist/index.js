@@ -206,6 +206,15 @@ function ephemeralWorkerFields(intent) {
   };
 }
 
+async function runTaskListJob(params, canvasId, nodeId) {
+  const { payload } = await runWorkerJob("meshy-canvas-runs", { params }, { canvasId, nodeId });
+  try {
+    return JSON.parse(payload);
+  } catch {
+    throw new Error("Could not read the Meshy task response. Try refreshing.");
+  }
+}
+
 // One-shot new-run override controls for custom generation cards. Manual task selection and next-step
 // approval live exclusively in the standalone Meshy Recover Task card so a lost selection can never fall
 // back to a paid new generation.
@@ -256,11 +265,7 @@ function NewRunSection({ kind, node, canvasId, paramsSig = "", autoResume = fals
     }
     setArming(true);
     try {
-      const result = await runWorkerJob(
-        "meshy-canvas-runs",
-        { params: { kind, issue_start_new: true } },
-        { canvasId, nodeId: node.id },
-      );
+      const result = await runTaskListJob({ card_kind: kind, issue_start_new: true }, canvasId, node.id);
       const token = typeof result?.start_new_token === "string" ? result.start_new_token.trim() : "";
       if (!token) throw new Error("Could not issue a one-time new-run authorization.");
       if (!mountedRef.current) return;
@@ -721,8 +726,9 @@ function RecoverEditor({ node, canvasId }) {
     updateIntent({ allowNextStep: false, nextStepRecordId: "", nextStepToken: "" });
     setRuns((prev) => ({ ...prev, busy: true, message: "Loading unfinished tasks for this account…" }));
     try {
-      const result = await runWorkerJob("meshy-canvas-runs", { params: { kind: "all" } }, { canvasId, nodeId: node.id });
-      const items = Array.isArray(result.runs) ? result.runs : [];
+      const result = await runTaskListJob({ card_kind: "all" }, canvasId, node.id);
+      if (!Array.isArray(result?.runs)) throw new Error("Missing Meshy task list. Try refreshing.");
+      const items = result.runs;
       const cur = getIntent(canvasId, node.id);
       if (cur.recoveryId && !items.some((item) => item.id === cur.recoveryId)) {
         updateIntent({ recoveryId: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "" });

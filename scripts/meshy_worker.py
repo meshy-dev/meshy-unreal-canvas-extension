@@ -1192,20 +1192,26 @@ class Jobs:
         """List unfinished Meshy tasks saved locally for the current confirmed account and site, or issue a
         short-lived account-and-kind-bound one-shot Start new once token. Free and offline."""
         acct, site, uncertain = self._account(interactive=False)
-        kind = _text(self.job.get("kind")) or "all"
+        # Keep the task filter separate from the dispatch kind. Canvas can reject empty arrays
+        # as missing outputs, so both operations return one nonempty JSON string.
+        kind = _text(self.job.get("card_kind")) or "all"
         if _flag(self.job.get("issue_start_new"), False):
             if not acct:
                 msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
                        if uncertain else "Sign in to a confirmed Meshy account before confirming a new generation.")
                 raise ValueError(msg)
             token = meshy_runs.issue_start_new_token(acct, site, kind=kind)
-            return {"runs": [], "text": "", "start_new_token": token}
+            return {"payload": json.dumps({"start_new_token": token})}
         if not acct:
             msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
                    if uncertain else "Sign in to Meshy to list unfinished tasks for your account.")
-            return {"runs": [], "text": msg}
-        items = meshy_runs.list_records(acct, site, kind=kind)
-        return {"runs": items, "text": f"{len(items)} unfinished task(s)" if items else "No unfinished tasks"}
+            items = []
+        else:
+            if kind != "all" and kind not in meshy_runs.KIND_LABELS:
+                raise ValueError("Invalid Meshy task filter. Refresh the unfinished task list.")
+            items = meshy_runs.list_records(acct, site, kind=kind)
+            msg = f"{len(items)} unfinished task(s)" if items else "No unfinished tasks saved for this account."
+        return {"payload": json.dumps({"runs": items, "text": msg})}
 
     def _verify_next_step_approval(self, allow_next: bool, bound_rec: str, token: str) -> bool:
         """Validate and atomically consume a one-shot next-step approval bound to this exact record."""

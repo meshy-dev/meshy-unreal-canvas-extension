@@ -11,7 +11,7 @@
   "params": [
     {
       "type": "text",
-      "key": "kind",
+      "key": "card_kind",
       "label": "Card type",
       "default": "all"
     }
@@ -21,13 +21,11 @@
     "kind": "local-worker",
     "worker": "meshy-canvas-runs",
     "inputs": {
-      "kind": "{{params.kind}}",
+      "card_kind": "{{params.card_kind}}",
       "issue_start_new": "{{params.issue_start_new}}"
     },
     "outputs": {
-      "runs": "runs",
-      "text": "text",
-      "start_new_token": "start_new_token"
+      "payload": "payload"
     }
   }
 }

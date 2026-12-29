@@ -14,9 +14,9 @@
   and other canvases never claim another card's task.
 - Standalone **Meshy Recover Task** card for manual recovery across all eight card types (plus direct
   **Recover saved task ID** compatibility on the three built-in cards): list and select unfinished tasks
-  for your current account with task type, timestamp and status, without ever creating a new first step or
-  silently entering a second paid step. Next-step approval lives only in **Meshy Recover Task**, and
-  explicit new-run overrides and next-step approvals are strictly single-use (account-bound one-shot
+  for your current account with task type, timestamp and status. An empty list shows a message in the card.
+  Recovery never starts a new first step or silently enters a second paid step. Only **Meshy Recover Task**
+  offers next-step approval. Explicit new-run overrides and next-step approvals are single-use (account-bound one-shot
   confirmations on custom cards and one-time confirmation codes on built-in cards) so retries,
   double-clicks, record switches, refreshes, parameter edits, copies, or reopened canvases never reuse a
   prior paid approval.

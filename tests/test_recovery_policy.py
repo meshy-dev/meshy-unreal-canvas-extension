@@ -285,8 +285,8 @@ class RecoveryPolicyCase(unittest.TestCase):
             server.call = original
 
     def list_runs(self, kind: str = "all", server: CountingServer | None = None) -> list[dict]:
-        res, _, _ = self.run_job("runs", {"kind": kind}, server or CountingServer())
-        return res["runs"]
+        res, _, _ = self.run_job("runs", {"card_kind": kind}, server or CountingServer())
+        return json.loads(res["payload"])["runs"]
 
 
 class TextAutoResumeReplayTests(RecoveryPolicyCase):
@@ -577,6 +577,28 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         failed_creates += server.create_count() - before
         self.assertEqual(failed_creates, 0)
 
+    def test_list_distinguishes_dispatch_kind_invalid_filters_and_sign_in_state(self):
+        server = CountingServer()
+        self.stop_on(server, "get_task", "text", {"prompt": "tower", "should_texture": False})
+        server.calls.clear()
+
+        def refresh(**fields):
+            result, _, _ = self.run_job("runs", {"kind": "runs", **fields}, server)
+            return json.loads(result["payload"])
+
+        self.assertEqual([item["kind"] for item in refresh()["runs"]], ["text"])
+        self.assertEqual(refresh(card_kind="  "), refresh(card_kind="all"))
+        self.assertEqual(refresh(card_kind="rig")["runs"], [])
+        with self.assertRaisesRegex(ValueError, "filter"):
+            refresh(card_kind="{{params.card_kind}}")
+        with self.assertRaisesRegex(ValueError, "card type"):
+            refresh(issue_start_new=True)
+        self.sign_in("opaque", opaque=True)
+        self.assertIn("could not be confirmed", refresh()["text"])
+        self.saved_session.clear()
+        self.assertIn("Sign in", refresh()["text"])
+        self.assertEqual(server.calls, [])
+
     def test_account_and_site_isolation_for_list_auto_resume_and_manual_recover(self):
         server_a = CountingServer(resource="https://mcp.meshy.ai/mcp")
         ids = {"_meshy_canvas_id": "c-shared", "_meshy_node_id": "n-shared"}
@@ -613,8 +635,9 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         fields = {"prompt": "marble statue", "should_texture": False, **ids}
         self.stop_on(server, "get_task", "text", fields)
         # Create a second unfinished record for the same card via worker-issued one-shot start_new_token.
-        issued, _, _ = self.run_job("runs", {"kind": "text", "issue_start_new": True}, server)
-        self.stop_on(server, "get_task", "text", {**fields, "start_new_token": issued["start_new_token"]})
+        issued, _, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True}, server)
+        token = json.loads(issued["payload"])["start_new_token"]
+        self.stop_on(server, "get_task", "text", {**fields, "start_new_token": token})
         pending = self.list_runs("text")
         self.assertEqual(len(pending), 2)
         self.assertNotEqual(pending[0]["id"], pending[1]["id"])

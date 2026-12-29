@@ -320,8 +320,8 @@ class WorkerTests(WorkerCase):
                      "https://www.meshy.ai/workspace?select_task=task-image_to_3d ", "https://www.meshy.ai/pricing "):
             self.assertIn(part, str(caught.exception))
         # After an upgrade the user recovers the model they already paid for explicitly (no auto-claim by params).
-        _, _, listed = self.run_job("runs", {"kind": "image"})
-        rec_id = listed["runs"][0]["id"]
+        _, _, listed = self.run_job("runs", {"card_kind": "image"})
+        rec_id = json.loads(listed["payload"])["runs"][0]["id"]
         _, client, result = self.run_job("image", {"image": str(self.image), "recovery_id": rec_id})
         self.assertEqual(client.names(), ["get_task", "get_task", "download_model"])
         self.assertEqual(result["task_id"], "task-image_to_3d")
@@ -699,7 +699,8 @@ class RecoveryTests(WorkerCase):
         """Recover the newest saved unfinished record for ``kind`` (auto-resume for text, explicit selection for others)."""
         if kind == "text" and not allow_next:
             return self.run_on(server, kind, fields, clock)
-        listed = self.run_on(server, "runs", {"kind": kind})["runs"]
+        result = self.run_on(server, "runs", {"card_kind": kind})
+        listed = json.loads(result["payload"])["runs"]
         self.assertTrue(listed, f"expected an unfinished {kind} record")
         rec_id = listed[0]["id"]
         extra = {
@@ -815,7 +816,8 @@ class RecoveryTests(WorkerCase):
             self.run_on(server, "text", text)
         self.assertEqual(len(server.ids("text_to_3d_preview")), 1)
         # User can recover the preview without paying more via manual recovery.
-        rec_id = self.run_on(server, "runs", {"kind": "text"})["runs"][0]["id"]
+        result = self.run_on(server, "runs", {"card_kind": "text"})
+        rec_id = json.loads(result["payload"])["runs"][0]["id"]
         preview = self.run_on(server, "recover", {"recovery_id": rec_id})
         self.assertEqual(preview["task_id"], "text_to_3d_preview-1")
 

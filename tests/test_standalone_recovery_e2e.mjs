@@ -50,6 +50,8 @@ function callPythonWorker(schemaId, body = {}) {
   for (const [k, v] of Object.entries(schema.transport.inputs || {})) {
     fields[k] = renderTemplate(v, body.params || {}, body.inputs || {});
   }
+  // Simulate a host that includes its dispatch name in the job.
+  if (kind === "runs") fields.kind = kind;
   runCounter += 1;
   const outDir = path.join(TMP, `out-${runCounter}`);
   fs.mkdirSync(outDir, { recursive: true });
@@ -156,6 +158,12 @@ with mock.patch.object(meshy_store, "state_dir", return_value=Path(cfg["state_di
   if (!parsed.ok) throw new Error(parsed.error);
   const mapped = {};
   for (const [outKey, workerKey] of Object.entries(schema.transport.outputs || {})) {
+    if (kind === "runs") {
+      const value = parsed.result[workerKey];
+      if (value == null || value === "" || (Array.isArray(value) && !value.length)) {
+        throw new Error(`no value for output ${outKey} (path ${workerKey})`);
+      }
+    }
     if (workerKey in parsed.result) mapped[outKey] = parsed.result[workerKey];
   }
   return mapped;
@@ -389,6 +397,18 @@ try {
   const recoverDef = uiKinds.get("meshyCanvas.recover");
   const runnerRecoverDef = runnerKinds.get("meshyCanvas.recover");
 
+  // Before any task exists, Refresh must show the empty state even with strict output mapping.
+  const empty = createMount(recoverDef.editor);
+  const props = { node: recoverDef.factory(), canvasId: "empty" };
+  await findRowControl(empty.render(props), "refresh").props.onClick();
+  const emptyTree = empty.render(props);
+  const messages = findAll(emptyTree, (n) => n.type === "p").map((p) => p.children.join(" "));
+  assert.ok(messages.some((msg) => msg.startsWith("No unfinished tasks")), messages.join(" "));
+  assert.deepEqual(findRowControl(emptyTree, "recovery_record_id").props.options.map((o) => o.value), [""]);
+  await assert.rejects(() => recoverDef.adapter.run(props), /select an unfinished/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(SERVER_STATE, "utf8")).calls, []);
+  empty.unmount();
+
   let before = getCreates();
   const baseTextNode = { id: "base-mesh-node", params: { ...textDef.factory().params, prompt: "base warrior", should_texture: false } };
   const baseMeshOut = await textDef.adapter.run({ node: baseTextNode, inputs: {}, canvasId: "c-base" });
@@ -546,7 +566,7 @@ try {
   counters.normal_new_creates += getCreates() - before;
   stopOnTool = "";
 
-  const builtinPending = callPythonWorker("meshy-canvas-runs", { params: { kind: "all" } }).runs;
+  const builtinPending = JSON.parse(callPythonWorker("meshy-canvas-runs").payload).runs;
   const byKind = Object.fromEntries(builtinPending.map((r) => [r.kind, r.id]));
   before = getCreates();
   const cImgGen = callPythonWorker("meshy-canvas-imagegen", { params: { prompt: "", recovery_id: byKind.imagegen } });
