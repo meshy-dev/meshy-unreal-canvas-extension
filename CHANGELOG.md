@@ -12,12 +12,14 @@
   **Meshy Text to 3D** automatically picks up an unfinished task only when the exact same card (same
   account, site, canvas, node and effective settings) has one matching record; new cards, copied cards
   and other canvases never claim another card's task.
-- **Meshy Recover Task** card and in-card manual recovery controls across all eight card types: list and
-  select unfinished tasks for your current account with task type, timestamp and status, without ever
-  creating a new first step or silently entering a second paid step. Explicit new-run overrides and
-  next-step approvals are strictly single-use (ephemeral one-shot confirmations on custom cards and
-  one-time confirmation codes on built-in cards) so retries, double-clicks, record switches, refreshes,
-  copies, or reopened canvases never reuse a prior paid approval.
+- Standalone **Meshy Recover Task** card for manual recovery across all eight card types (plus direct
+  **Recover saved task ID** compatibility on the three built-in cards): list and select unfinished tasks
+  for your current account with task type, timestamp and status, without ever creating a new first step or
+  silently entering a second paid step. Next-step approval lives only in **Meshy Recover Task**, and
+  explicit new-run overrides and next-step approvals are strictly single-use (account-bound one-shot
+  confirmations on custom cards and one-time confirmation codes on built-in cards) so retries,
+  double-clicks, record switches, refreshes, parameter edits, copies, or reopened canvases never reuse a
+  prior paid approval.
 - Before a generation spends credits or uploads anything, the card compares your balance with Meshy's
   current prices and stops with both numbers if it is short. If credits run short between the two steps of
   a run, the card says that the first one is kept, and the next run goes on from it. Meshy Text to 3D,

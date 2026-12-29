@@ -63,6 +63,7 @@ STATUS_LABELS = {
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 CONFIRM_CODE_RE = re.compile(r"^new-[0-9a-f]{8}$")
 START_NEW_TOKEN_RE = re.compile(r"^once-[0-9a-f]{16}$")
+BUILTIN_KINDS = frozenset({"imagegen", "image", "rig"})
 RESERVED_FILES = frozenset({"notices.json", "legacy-refs.json", "confirmations.json", "consumed-nonces.json"})
 
 
@@ -714,18 +715,22 @@ def _create_fresh(bucket: Path, *, account_digest: str | None, site: str, kind: 
 
 def _ambiguity_message(matches: list[Run], kind: str, confirm_code: str = "") -> str:
     first = matches[0].describe()
-    new_hint = (
-        f" To pay for a new generation instead, enter {confirm_code} in One-time new-run code "
-        "(valid once), or check Start new once on custom cards."
-        if confirm_code
-        else " To pay for a new generation instead, confirm Start new once."
-    )
+    is_builtin = kind in BUILTIN_KINDS
+    if is_builtin:
+        new_hint = (
+            f" To pay for a new generation instead, enter {confirm_code} in One-time new-run code (valid once)."
+            if confirm_code
+            else ""
+        )
+        builtin_rec = f" (or enter {first['id']} in Recover saved task ID)"
+    else:
+        new_hint = " To pay for a new generation instead, check Start new once (this run only)."
+        builtin_rec = ""
     if len(matches) == 1:
         return (
             f"An unfinished Meshy {first['type_label']} task ({first['id']}, {first['created_at']}, "
             f"{first['status_label']}) with these settings is already saved for this account. "
-            "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
-            f"(or enter {first['id']} in Recover saved task ID).{new_hint}"
+            f"Nothing new was started or charged. Open Meshy Recover Task to select and finish it{builtin_rec}.{new_hint}"
         )
     return (
         f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks ({len(matches)}) with these settings "
@@ -840,11 +845,15 @@ def prepare_run(
     if not explicit_new:
         legacy_ids = link_legacy_matches(account, site, kind, settings, file_hashes)
         if legacy_ids:
-            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
+            if kind in BUILTIN_KINDS:
+                code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
+                override_hint = f"enter {code} in One-time new-run code (valid once)."
+            else:
+                override_hint = "check Start new once (this run only)."
             raise RuntimeError(
                 f"Found an unfinished task from an earlier version ({legacy_ids[0]}). "
                 "Nothing new was started or charged. Open Meshy Recover Task to select and finish it "
-                f"without paying again, or enter {code} in One-time new-run code (valid once) / check Start new once."
+                f"without paying again, or {override_hint}"
             )
 
     records = [r for r in _bucket_runs(bucket) if r.account_hash == acct_digest and r.site == site]
@@ -853,11 +862,10 @@ def prepare_run(
     if card_key is not None and not explicit_new:
         card_matches = [r for r in records if r.kind == kind and r.card_key == card_key and r.input_hash == ih]
         if len(card_matches) > 1:
-            code = issue_confirm_new(bucket, account_digest=acct_digest, site=site, kind=kind, ih=ih)
             raise RuntimeError(
                 f"Multiple unfinished Meshy {KIND_LABELS.get(kind, kind)} tasks match this card. "
                 "Nothing new was started or charged. Open Meshy Recover Task to select which one to finish, "
-                f"or check Start new once (one-time code: {code})."
+                "or check Start new once (this run only)."
             )
         if len(card_matches) == 1:
             target = card_matches[0]
@@ -952,7 +960,7 @@ def open_for_recovery(
     if expected_kind and probe.kind != expected_kind:
         raise ValueError(
             f"That saved task is a {KIND_LABELS.get(probe.kind, probe.kind)} task, not "
-            f"{KIND_LABELS.get(expected_kind, expected_kind)}. Recover it from Meshy Recover Task or a matching card"
+            f"{KIND_LABELS.get(expected_kind, expected_kind)}. Recover it from Meshy Recover Task"
         )
 
     handle = _acquire_with_wait(path, pause)

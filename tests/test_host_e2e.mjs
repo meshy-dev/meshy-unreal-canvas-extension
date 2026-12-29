@@ -301,7 +301,7 @@ globalThis.__MESHY_TEST_API__ = {
 function findNodes(tree, predicate, out = []) {
   if (!tree || typeof tree !== "object") return out;
   if (predicate(tree)) out.push(tree);
-  if (typeof tree.type === "function" && tree.type.name === "RecoverySection") {
+  if (typeof tree.type === "function" && (tree.type.name === "RecoverySection" || tree.type.name === "NewRunSection")) {
     findNodes(tree.type(tree.props || {}), predicate, out);
   }
   if (Array.isArray(tree.children)) {
@@ -441,7 +441,8 @@ try {
   // After recovery succeeds, ephemeral selection is cleared so re-running does not reuse a finished ID.
   await assert.rejects(() => recoverDef.adapter.run({ node: recoverNode, inputs: {}, canvasId: "REAL_CANVAS_1" }));
 
-  // 4) Custom card in-place RecoverySection (MultiViewEditor) + account switch isolation in UI.
+  // 4) Custom card (MultiViewEditor) has NO in-card recovery picker; recovery goes through standalone Meshy Recover Task,
+  //    plus account switch isolation in UI.
   const mvDef = registeredKinds.get("meshyCanvas.multiview");
   const mvNode = mvDef.factory();
   nodeStore.set(mvNode.id, mvNode);
@@ -465,30 +466,30 @@ try {
   const bOpts = findNodes(tree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect")[0].props.options;
   assert.equal(bOpts.filter((o) => o.value && !o.label.startsWith("Saved task")).length, 0, "Account B must see no Account A tasks");
 
-  // Switch back to Account A and use MultiViewEditor's in-card RecoverySection to pick and recover with 0 creates.
+  // Switch back to Account A: MultiViewEditor has NO Refresh/recovery dropdown; recover Multi-View via standalone Meshy Recover Task (0 creates).
   activeAccount = "acct-e2e-a";
-  renderedState.clear();
+  hooks.unmount();
+  const mvTree = mvDef.editor({ node: mvNode, canvasId: "REAL_CANVAS_1" });
+  assert.equal(findNodes(mvTree, (n) => n.type === "button" && String(n.children || "").includes("Refresh")).length, 0);
+  assert.equal(findNodes(mvTree, (n) => n.props?.paramKey === "recovery_record_id").length, 0);
+  hooks.unmount();
+  tree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
+  await findNodes(tree, (n) => n.type === "button" && typeof n.props?.onClick === "function")[0].props.onClick();
   hooks.reset();
-  let mvTree = mvDef.editor({ node: mvNode, canvasId: "REAL_CANVAS_1" });
-  const mvRefresh = findNodes(mvTree, (n) => n.type === "button" && typeof n.props?.onClick === "function");
-  assert.ok(mvRefresh.length >= 1, "MultiViewEditor must render Refresh unfinished tasks button");
-  await mvRefresh[0].props.onClick();
-  hooks.reset();
-  mvTree = mvDef.editor({ node: mvNode, canvasId: "REAL_CANVAS_1" });
-  const mvSelects = findNodes(mvTree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect");
-  const mvRecSelect = mvSelects.find((s) => s.props.options.some((o) => o.label.includes("Multi-View")));
-  assert.ok(mvRecSelect, "MultiViewEditor RecoverySection must list unfinished Multi-View task");
+  tree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
+  const mvRecSelect = findNodes(tree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect")[0];
   const mvOpt = mvRecSelect.props.options.find((o) => o.value && o.label.includes("Multi-View"));
+  assert.ok(mvOpt, "Standalone Meshy Recover Task must list unfinished Multi-View task");
   mvRecSelect.props.onChange(mvOpt.value);
-  assert.equal(mvNode.params.recovery_record_id, undefined);
-  // Copying mvNode while mvOpt is selected in runtime state MUST NOT let the copy inherit the selection.
-  const mvCopy = { ...mvNode, id: "MV_COPY_NODE", params: JSON.parse(JSON.stringify(mvNode.params)) };
+  assert.equal(recoverNode.params.recovery_record_id, undefined);
+  // Copying recoverNode while mvOpt is selected in runtime state MUST NOT let the copy inherit the selection.
+  const recCopy = { ...recoverNode, id: "REC_COPY_NODE", params: JSON.parse(JSON.stringify(recoverNode.params)) };
   before = getCreateCount();
-  await assert.rejects(() => mvDef.adapter.run({ node: mvCopy, inputs: {}, canvasId: "REAL_CANVAS_1" }), /Wire two to four views/);
+  await assert.rejects(() => recoverDef.adapter.run({ node: recCopy, inputs: {}, canvasId: "REAL_CANVAS_1" }), /select an unfinished/);
   failedSelectionCreates += getCreateCount() - before;
 
   before = getCreateCount();
-  const recoveredMv = await mvDef.adapter.run({ node: mvNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
+  const recoveredMv = await recoverDef.adapter.run({ node: recoverNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
   resumedCreates += getCreateCount() - before;
   assert.ok(fs.existsSync(recoveredMv.outputFilePaths["output.glb"]));
 
@@ -498,8 +499,7 @@ try {
   onceNode.id = "ONCE_TEXT_NODE";
   onceNode.params = { ...onceNode.params, prompt: "once-unknown-prompt", should_texture: false };
   nodeStore.set(onceNode.id, onceNode);
-  renderedState.clear();
-  hooks.reset();
+  hooks.unmount();
   let onceTree = textDef.editor({ node: onceNode, canvasId: "REAL_CANVAS_1" });
   const startNewBox = findNodes(onceTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Start new once"))[0];
   assert.ok(startNewBox, "TextEditor must render one-shot Start new once checkbox");
@@ -514,7 +514,7 @@ try {
   await assert.rejects(() => textDef.adapter.run({ node: onceNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /not confirmed|workspace/);
   failedSelectionCreates += getCreateCount() - before;
 
-  // 5b) Two-step TextEditor RecoverySection: approve Step 2 on rec_1, then switch to rec_2 -> Step 2 NOT created on rec_2!
+  // 5b) Two-step standalone RecoverEditor: approve Step 2 on rec_1, then switch to rec_2 -> Step 2 NOT created on rec_2!
   const twoNode = textDef.factory();
   twoNode.id = "TWO_STEP_NODE";
   nodeStore.set(twoNode.id, twoNode);
@@ -525,30 +525,42 @@ try {
   activeCreates += getCreateCount() - before;
   stopOnTool = "";
 
-  renderedState.clear();
-  hooks.reset();
-  let twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
+  hooks.unmount();
+  let twoTree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
   await findNodes(twoTree, (n) => n.type === "button" && typeof n.props?.onClick === "function")[0].props.onClick();
   hooks.reset();
-  twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
-  const twoSel = findNodes(twoTree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect").find((s) => s.props.options.some((o) => o.label.includes("two-a")));
+  twoTree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
+  const twoSel = findNodes(twoTree, (n) => n.type === "CustomSelect" || n.type?.name === "CustomSelect")[0];
   const twoOpts = twoSel.props.options.filter((o) => o.value && (o.label.includes("two-a") || o.label.includes("two-b")));
   assert.equal(twoOpts.length, 2);
   twoSel.props.onChange(twoOpts[0].value);
   hooks.reset();
-  twoTree = textDef.editor({ node: twoNode, canvasId: "REAL_CANVAS_1" });
+  twoTree = recoverDef.editor({ node: recoverNode, canvasId: "REAL_CANVAS_1" });
   const approveBox = findNodes(twoTree, (n) => (n.type === "CheckboxParamInput" || n.type?.name === "CheckboxParamInput") && String(n.props?.ariaLabel || "").includes("Approve next paid step"))[0];
-  assert.ok(approveBox, "TextEditor must render one-shot Approve next paid step checkbox");
+  assert.ok(approveBox, "RecoverEditor must render one-shot Approve next paid step checkbox");
   approveBox.props.onChange(true);
-  assert.equal(twoNode.params.allow_next_paid_step, undefined, "allow_next_paid_step must never persist in node.params");
+  assert.equal(recoverNode.params.allow_next_paid_step, undefined, "allow_next_paid_step must never persist in node.params");
   // Switch dropdown directly to the other two-step record: approval MUST be cleared!
   twoSel.props.onChange(twoOpts[1].value);
   before = getCreateCount();
-  const previewOnly = await textDef.adapter.run({ node: twoNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
+  const previewOnly = await recoverDef.adapter.run({ node: recoverNode, inputs: {}, canvasId: "REAL_CANVAS_1" });
   resumedCreates += getCreateCount() - before; // 0 Step-2 creates!
   assert.ok(fs.existsSync(previewOnly.outputFilePaths["output.glb"]));
 
-  // 5c) Legacy saved node.params with start_new=true / allow_next_paid_step=true / recovery_record_id MUST be ignored.
+  // 5c) Legacy saved node.params: legacy recovery_record_id refuses with 0 creates; legacy start_new/allow_next_paid_step are ignored.
+  const legacyRecNode = {
+    id: "LEGACY_REC_NODE",
+    pins: [],
+    params: {
+      prompt: "legacy-rec-should-stop",
+      should_texture: false,
+      recovery_record_id: "rec_bogus",
+    },
+  };
+  before = getCreateCount();
+  await assert.rejects(() => textDef.adapter.run({ node: legacyRecNode, inputs: {}, canvasId: "REAL_CANVAS_1" }), /Meshy Recover Task/);
+  failedSelectionCreates += getCreateCount() - before;
+
   const legacySavedNode = {
     id: "LEGACY_SAVED_NODE",
     pins: [],
@@ -557,7 +569,6 @@ try {
       should_texture: false,
       start_new: true,
       allow_next_paid_step: true,
-      recovery_record_id: "rec_bogus",
       _meshy_start_new_token: "once-forged",
     },
   };

@@ -135,11 +135,7 @@
       "geometry_resolution": "{{params.geometry_resolution}}",
       "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
       "_meshy_node_id": "{{params._meshy_node_id}}",
-      "recovery_id": "{{params._meshy_recovery_id}}",
-      "start_new_token": "{{params._meshy_start_new_token}}",
-      "allow_next_paid_step": "{{params._meshy_allow_next_step}}",
-      "next_step_record_id": "{{params._meshy_next_step_record_id}}",
-      "next_step_token": "{{params._meshy_next_step_token}}"
+      "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
       "mesh": "glb_path"

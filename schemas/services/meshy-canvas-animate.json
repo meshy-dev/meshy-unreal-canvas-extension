@@ -76,11 +76,7 @@
       "motion_prompt": "{{params.motion_prompt}}",
       "duration": "{{params.duration}}",
       "mode": "{{params.mode}}",
-      "recovery_id": "{{params._meshy_recovery_id}}",
-      "start_new_token": "{{params._meshy_start_new_token}}",
-      "allow_next_paid_step": "{{params._meshy_allow_next_step}}",
-      "next_step_record_id": "{{params._meshy_next_step_record_id}}",
-      "next_step_token": "{{params._meshy_next_step_token}}"
+      "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
       "mesh": "glb_path"

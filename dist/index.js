@@ -100,6 +100,7 @@ const TRANSIENT_KEYS = [
   "_meshy_next_step_record_id",
   "_meshy_next_step_token",
   "recovery_record_id",
+  "recovery_id",
   "start_new",
   "allow_next_paid_step",
 ];
@@ -186,6 +187,15 @@ function stripTransientParams(params) {
   return out;
 }
 
+function assertNoLegacyRecoveryParams(params) {
+  if (hostId(params?.recovery_record_id) || hostId(params?.recovery_id)) {
+    throw new Error(
+      "Manual task recovery now runs in Meshy Recover Task. Nothing new was started or charged: " +
+      "open Meshy Recover Task to finish a saved task, or clear the legacy recovery setting before starting a new run."
+    );
+  }
+}
+
 function ephemeralWorkerFields(intent) {
   return {
     _meshy_recovery_id: intent.recoveryId,
@@ -196,16 +206,17 @@ function ephemeralWorkerFields(intent) {
   };
 }
 
-// Reusable manual-recovery controls for custom cards: lists only unfinished tasks saved for the current
-// signed-in account and site. Selections and one-shot overrides live in ephemeral runtime state only.
-function RecoverySection({ kind, node, canvasId, paramsSig = "", autoResume = false, multiStep = false }) {
-  const [runs, setRuns] = useState({ busy: false, loaded: false, message: "", items: [] });
+// One-shot new-run override controls for custom generation cards. Manual task selection and next-step
+// approval live exclusively in the standalone Meshy Recover Task card so a lost selection can never fall
+// back to a paid new generation.
+function NewRunSection({ kind, node, canvasId, paramsSig = "", autoResume = false, setParam }) {
   const [arming, setArming] = useState(false);
+  const [message, setMessage] = useState("");
   const [mountedRef] = useState(() => ({ current: true }));
   const [, bump] = useState(0);
 
-  // Clear unconsumed recovery selections and one-shot overrides when this card unmounts (e.g. closing and
-  // reopening the same canvas without unloading the extension).
+  // Clear unconsumed one-shot overrides when this card unmounts (e.g. closing and reopening the same canvas
+  // without unloading the extension).
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -214,15 +225,12 @@ function RecoverySection({ kind, node, canvasId, paramsSig = "", autoResume = fa
     };
   }, [canvasId, node.id]);
 
-  // Editing card parameters immediately disarms any unconsumed one-shot paid override armed for earlier settings.
+  // Editing card parameters immediately disarms any unconsumed one-shot override armed for earlier settings.
   useEffect(() => {
     const cur = getIntent(canvasId, node.id);
     if (cur.armedParamsSig && paramsSig && cur.armedParamsSig !== paramsSig) {
       setIntent(canvasId, node.id, {
         startNewToken: "",
-        allowNextStep: false,
-        nextStepRecordId: "",
-        nextStepToken: "",
         armedParamsSig: "",
       });
       bump((n) => n + 1);
@@ -231,11 +239,8 @@ function RecoverySection({ kind, node, canvasId, paramsSig = "", autoResume = fa
 
   const rawIntent = getIntent(canvasId, node.id);
   const paramsValid = !rawIntent.armedParamsSig || !paramsSig || rawIntent.armedParamsSig === paramsSig;
-  const intent = paramsValid
-    ? rawIntent
-    : { ...rawIntent, startNewToken: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "" };
-  const selectedId = intent.recoveryId;
-  const selected = runs.items.find((item) => item.id === selectedId);
+  const startNewArmed = paramsValid && !!rawIntent.startNewToken;
+  const legacyRecId = hostId(node.params?.recovery_record_id) || hostId(node.params?.recovery_id);
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
 
   function updateIntent(patch) {
@@ -243,44 +248,10 @@ function RecoverySection({ kind, node, canvasId, paramsSig = "", autoResume = fa
     bump((n) => n + 1);
   }
 
-  async function refresh() {
-    // Refresh always clears any armed one-shot overrides so switching accounts or reloading never keeps them.
-    updateIntent({ startNewToken: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "", armedParamsSig: "" });
-    setRuns((prev) => ({ ...prev, busy: true, message: "Checking unfinished tasks for this account…" }));
-    try {
-      const result = await runWorkerJob("meshy-canvas-runs", { params: { kind } }, { canvasId, nodeId: node.id });
-      const items = Array.isArray(result.runs) ? result.runs : [];
-      const cur = getIntent(canvasId, node.id);
-      if (cur.recoveryId && !items.some((item) => item.id === cur.recoveryId)) {
-        updateIntent({ recoveryId: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "", armedParamsSig: "" });
-      }
-      setRuns({
-        busy: false,
-        loaded: true,
-        message: items.length ? "" : (result.text || "No unfinished tasks for this account."),
-        items,
-      });
-    } catch (error) {
-      updateIntent({ recoveryId: "", allowNextStep: false, nextStepRecordId: "", nextStepToken: "", armedParamsSig: "" });
-      setRuns({
-        busy: false,
-        loaded: true,
-        message: `Could not list unfinished tasks: ${error?.message ?? error}`,
-        items: [],
-      });
-    }
-  }
-
   async function toggleStartNew(v) {
+    setMessage("");
     if (!v) {
-      updateIntent({
-        startNewToken: "",
-        recoveryId: "",
-        allowNextStep: false,
-        nextStepRecordId: "",
-        nextStepToken: "",
-        armedParamsSig: "",
-      });
+      updateIntent({ startNewToken: "", armedParamsSig: "" });
       return;
     }
     setArming(true);
@@ -304,58 +275,35 @@ function RecoverySection({ kind, node, canvasId, paramsSig = "", autoResume = fa
     } catch (error) {
       if (!mountedRef.current) return;
       updateIntent({ startNewToken: "", armedParamsSig: "" });
-      setRuns((prev) => ({ ...prev, message: `Could not arm Start new once: ${error?.message ?? error}` }));
+      setMessage(`Could not arm Start new once: ${error?.message ?? error}`);
     } finally {
       if (mountedRef.current) setArming(false);
     }
   }
 
-  const options = [
-    { value: "", label: autoResume ? "Automatic (resume this card, else new)" : "Start a new generation" },
-    ...runs.items.map((item) => ({ value: item.id, label: item.label || `${item.type_label} · ${item.id}` })),
-  ];
-  if (selectedId && !runs.items.some((item) => item.id === selectedId)) {
-    options.push({ value: selectedId, label: `Saved task (${selectedId})` });
-  }
-
   return h("div", { style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 6, borderTop: "1px solid var(--color-border, #333)" } },
-    row("Unfinished tasks", "recovery_refresh", h("button", {
+    note(autoResume
+      ? "Interrupted runs on this card resume automatically when rerun with the same settings. " +
+        "To manually recover another unfinished task or approve a second paid step, open Meshy Recover Task."
+      : "To recover an unfinished task without paying again, open Meshy Recover Task."),
+    legacyRecId && note(
+      `This card still contains a legacy saved recovery task ID (${legacyRecId}). ` +
+      "Manual recovery now runs in Meshy Recover Task; clear this legacy field before starting a new generation."),
+    legacyRecId && setParam && row("Legacy recovery", "clear_legacy_recovery", h("button", {
       type: "button",
       style: buttonStyle,
-      disabled: runs.busy || arming,
-      onClick: refresh,
-    }, runs.busy ? "Checking…" : "Refresh unfinished tasks")),
-    row("Recovery", "recovery_record_id", h(CustomSelect, {
-      value: selectedId,
-      options,
-      onChange: (v) => updateIntent({
-        recoveryId: v || "",
-        startNewToken: "",
-        allowNextStep: false,
-        nextStepRecordId: "",
-        nextStepToken: "",
-        armedParamsSig: "",
-      }),
-    })),
-    runs.message && note(runs.message),
-    selected?.result_unknown && note(
-      "Meshy has not confirmed whether this request started. Check https://www.meshy.ai/workspace first; " +
-      "running recovery will not resend a billable create request."),
-    selectedId && multiStep && (!selected || selected.awaiting_next_step) && row(
-      "Approve next paid step (this run only)", "allow_next_paid_step", h(CheckboxParamInput, {
-        checked: !!(intent.allowNextStep && intent.nextStepRecordId === selectedId && intent.nextStepToken),
-        ariaLabel: "Approve next paid step (this run only)",
-        onChange: (v) => updateIntent(v
-          ? { allowNextStep: true, nextStepRecordId: selectedId, nextStepToken: oneShotNonce(), armedParamsSig: paramsSig }
-          : { allowNextStep: false, nextStepRecordId: "", nextStepToken: "", armedParamsSig: "" }),
-      })),
-    !selectedId && row("Start new once (this run only)", "start_new", h(CheckboxParamInput, {
-      checked: !!intent.startNewToken,
+      onClick: () => {
+        if (hostId(node.params?.recovery_record_id)) setParam("recovery_record_id", "");
+        if (hostId(node.params?.recovery_id)) setParam("recovery_id", "");
+      },
+    }, "Clear legacy recovery field")),
+    row("Start new once (this run only)", "start_new", h(CheckboxParamInput, {
+      checked: startNewArmed,
       disabled: arming,
       ariaLabel: "Start new once (this run only)",
       onChange: toggleStartNew,
     })),
-    selectedId && note("Manual recovery fetches only the selected saved task and never creates a new first step."));
+    message && note(message));
 }
 
 // --- Text to 3D ------------------------------------------------------------------------------------------------------
@@ -449,7 +397,7 @@ function TextEditor({ node, canvasId }) {
     preview > 0 && note(p.should_texture
       ? `Meshy makes an untextured preview (${preview} credits), then textures it (${textureCredits()} credits).`
       : `Makes Meshy's untextured preview for ${preview} credits.`),
-    h(RecoverySection, { kind: "text", node, canvasId, paramsSig: paramsSignature(p), autoResume: true, multiStep: true }));
+    h(NewRunSection, { kind: "text", node, canvasId, paramsSig: paramsSignature(p), autoResume: true, setParam }));
 }
 
 registerNodeKind({
@@ -468,23 +416,23 @@ registerNodeKind({
     handles: ["meshyCanvas.text"],
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Text to 3D once, outside the live loop.");
+      assertNoLegacyRecoveryParams(node.params);
       const intent = consumeIntent(canvasId, node?.id, paramsSignature({ ...TEXT_DEFAULTS, ...node.params }));
       const wired = typeof inputs?.prompt === "string" ? inputs.prompt.trim() : "";
       const prompt = wired || String(node.params?.prompt ?? "").trim();
-      if (!intent.recoveryId && !prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
+      if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
       const baseParams = stripTransientParams(textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt }));
       const result = await runWorkerJob("meshy-canvas-text",
         {
           params: {
             ...baseParams,
-            ...ephemeralWorkerFields(intent),
+            _meshy_start_new_token: intent.startNewToken,
             _meshy_canvas_id: hostId(canvasId),
             _meshy_node_id: hostId(node?.id),
           },
         },
         { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
       if (!result.mesh) throw new Error("Meshy returned no model.");
-      clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
       return { outputFilePaths: { "output.glb": result.mesh } };
     },
   },
@@ -530,7 +478,7 @@ function MultiViewEditor({ node, canvasId }) {
     row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
     MODEL_CREDITS[p.ai_model] && note(
       `Costs ${MODEL_CREDITS[p.ai_model] + (p.should_texture ? textureCredits() : 0)} credits.`),
-    h(RecoverySection, { kind: "multiview", node, canvasId, paramsSig: paramsSignature(p) }));
+    h(NewRunSection, { kind: "multiview", node, canvasId, paramsSig: paramsSignature(p), setParam }));
 }
 
 registerNodeKind({
@@ -550,6 +498,7 @@ registerNodeKind({
     handles: ["meshyCanvas.multiview"],
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Multi-View to 3D once, outside the live loop.");
+      assertNoLegacyRecoveryParams(node.params);
       const intent = consumeIntent(canvasId, node?.id, paramsSignature({ ...MULTI_DEFAULTS, ...node.params }));
       const made = [];
       const views = {};
@@ -557,17 +506,15 @@ registerNodeKind({
         const value = workerInput(inputs?.[name], made);
         if (value) views[`view${i + 1}`] = value;  // an unwired view is left out, not sent empty
       });
-      if (!intent.recoveryId && Object.values(views).filter(Boolean).length < 2) {
+      if (Object.values(views).filter(Boolean).length < 2) {
         throw new Error("Wire two to four views of the same object into Meshy Multi-View to 3D, front first.");
       }
       const params = {
         ...stripTransientParams({ ...MULTI_DEFAULTS, ...node.params }),
-        ...ephemeralWorkerFields(intent),
+        _meshy_start_new_token: intent.startNewToken,
       };
-      const out = await runMeshJob("meshy-canvas-multiview", { inputs: views, params },
+      return runMeshJob("meshy-canvas-multiview", { inputs: views, params },
         { node, signal, onProgress, canvasId, requireReviewedModels }, made);
-      clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
-      return out;
     },
   },
 });
@@ -594,7 +541,7 @@ function RemeshEditor({ node, canvasId }) {
       value: p.target_polycount, min: 100, max: 300000, step: 1000, integer: true, ariaLabel: "Face count",
       onCommit: (v) => setParam("target_polycount", v),
     })),
-    h(RecoverySection, { kind: "remesh", node, canvasId, paramsSig: paramsSignature(p) }));
+    h(NewRunSection, { kind: "remesh", node, canvasId, paramsSig: paramsSignature(p), setParam }));
 }
 
 function RetextureEditor({ node, canvasId }) {
@@ -617,7 +564,7 @@ function RetextureEditor({ node, canvasId }) {
     !n1 && h(ParamRow, { label: "Resolution", paramKey: "texture_resolution" },
       h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })),
     note(`Costs ${textureCredits(n1 ? "2k" : p.texture_resolution)} credits.`),
-    h(RecoverySection, { kind: "retexture", node, canvasId, paramsSig: paramsSignature(p) }));
+    h(NewRunSection, { kind: "retexture", node, canvasId, paramsSig: paramsSignature(p), setParam }));
 }
 
 // --- Animate -----------------------------------------------------------------------------------------------------------
@@ -699,7 +646,7 @@ function AnimateEditor({ node, canvasId }) {
     })),
     motion && row("Mode", "mode", h(CustomSelect, { value: p.mode, options: ANIMATE_MODES, onChange: (v) => setParam("mode", v) })),
     motion && note(`Making the motion costs ${p.mode === "swift" ? 3 : 10} credits, and playing it on the character 3 more.`),
-    h(RecoverySection, { kind: "animate", node, canvasId, paramsSig: paramsSignature(p), multiStep: true }));
+    h(NewRunSection, { kind: "animate", node, canvasId, paramsSig: paramsSignature(p), setParam }));
 }
 
 const POST = [
@@ -737,19 +684,18 @@ for (const card of POST) {
       handles: [card.kind],
       async run(run) {
         if (run.live) throw new Error(`Run ${card.label} once, outside the live loop.`);
+        assertNoLegacyRecoveryParams(run.node?.params);
         const intent = consumeIntent(run.canvasId, run.node?.id, paramsSignature({ ...card.defaults, ...run.node.params }));
         const made = [];
         const mesh = workerInput(run.inputs?.mesh, made);
-        if (!intent.recoveryId && !mesh) throw new Error(`Wire a mesh into ${card.label}.`);
+        if (!mesh) throw new Error(`Wire a mesh into ${card.label}.`);
         const image = workerInput(run.inputs?.image, made);
-        const inputs = mesh ? (image ? { mesh, image } : { mesh }) : {};
+        const inputs = image ? { mesh, image } : { mesh };
         const params = {
           ...stripTransientParams({ ...card.defaults, ...run.node.params }),
-          ...ephemeralWorkerFields(intent),
+          _meshy_start_new_token: intent.startNewToken,
         };
-        const out = await runMeshJob(card.schema, { inputs, params }, run, made);
-        clearRecoveredIntent(run.canvasId, run.node?.id, intent.recoveryId);
-        return out;
+        return runMeshJob(card.schema, { inputs, params }, run, made);
       },
     },
   });

@@ -843,6 +843,13 @@ class Jobs:
 
     # --- handlers ---
 
+    def _reject_in_card_recovery(self) -> None:
+        if _recovery_id(self.job) or _flag(self.job.get("allow_next_paid_step"), False):
+            raise ValueError(
+                "Manual task recovery and next-step approval run in Meshy Recover Task. "
+                "Nothing new was started or charged: open Meshy Recover Task to finish a saved task."
+            )
+
     def image(self) -> dict:
         if _recovery_id(self.job):
             return self.recover(expected_kind="image")
@@ -853,8 +860,7 @@ class Jobs:
 
     def multiview(self) -> dict:
         """Two to four views of one object, front first, from the Multi-View card's view pins (or a list)."""
-        if _recovery_id(self.job):
-            return self.recover(expected_kind="multiview")
+        self._reject_in_card_recovery()
         views = [path for key in ("view1", "view2", "view3", "view4") for path in _paths(self.job.get(key))]
         views += _paths(self.job.get("images"))
         if len(views) < 2:
@@ -920,8 +926,7 @@ class Jobs:
         return {"glb_path": str(glb), "task_id": task["task_id"]}
 
     def text(self) -> dict:
-        if _recovery_id(self.job):
-            return self.recover(expected_kind="text")
+        self._reject_in_card_recovery()
         job = self.job
         prompt = _prompt(job.get("prompt"), required=True)
         textured = _flag(job.get("should_texture"), True)
@@ -1023,8 +1028,7 @@ class Jobs:
     def animate(self) -> dict:
         """Play actions of Meshy's animation library, in order, or a motion made from words, on a rigged character
         Auto-Rig made, as one clip."""
-        if _recovery_id(self.job):
-            return self.recover(expected_kind="animate")
+        self._reject_in_card_recovery()
         job = self.job
         meshes = _paths(job.get("mesh"))
         if not meshes or not meshes[0].is_file():
@@ -1106,8 +1110,7 @@ class Jobs:
             return {"image_paths": paths, "task_id": task["task_id"]}
 
     def remesh(self) -> dict:
-        if _recovery_id(self.job):
-            return self.recover(expected_kind="remesh")
+        self._reject_in_card_recovery()
         meshes = _paths(self.job.get("mesh"))
         if not meshes or not meshes[0].is_file():
             raise ValueError("Connect a mesh")
@@ -1130,8 +1133,7 @@ class Jobs:
     def retexture(self) -> dict:
         """Texture a mesh from a prompt or a reference picture, not both. A Meshy model that is still
         untextured is named by its task; anything else (a textured model, a file from elsewhere) is uploaded."""
-        if _recovery_id(self.job):
-            return self.recover(expected_kind="retexture")
+        self._reject_in_card_recovery()
         job = self.job
         meshes = _paths(job.get("mesh"))
         if not meshes or not meshes[0].is_file():

@@ -710,7 +710,9 @@ class RecoveryTests(WorkerCase):
                 "next_step_token": f"once-step-{self.runs}-{rec_id}",
             } if allow_next else {}),
         }
-        return self.run_on(server, kind, {**(fields or self.fields(kind)), **extra}, clock)
+        if kind in ("imagegen", "image", "rig") and not allow_next:
+            return self.run_on(server, kind, {**(fields or self.fields(kind)), **extra}, clock)
+        return self.run_on(server, "recover", extra, clock)
 
     def run_on(self, server, kind, fields=None, clock=None):
         self.runs = getattr(self, "runs", 0) + 1

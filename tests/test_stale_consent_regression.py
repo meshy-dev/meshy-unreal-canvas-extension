@@ -368,6 +368,22 @@ class StaleConsentRegressionTests(unittest.TestCase):
             }, server)
         self.assertEqual(server.create_count(), 3)
 
+    def test_custom_generation_handlers_refuse_in_card_recovery_and_next_step_fields(self):
+        server = Server()
+        self.stop_on(server, "get_task", "text", {"prompt": "shield", "should_texture": True,
+                                                   "_meshy_canvas_id": "c-1", "_meshy_node_id": "n-1"})
+        listed, _ = self.run_job("runs", {"kind": "text"}, server)
+        rec_id = listed["runs"][0]["id"]
+        self.assertEqual(server.create_count(), 1)
+
+        # Passing legacy recovery_id or allow_next_paid_step to any of the 5 custom generation handlers MUST fail closed (0 creates).
+        for kind in ("text", "multiview", "remesh", "retexture", "animate"):
+            with self.assertRaisesRegex(ValueError, "Meshy Recover Task"):
+                self.run_job(kind, {"prompt": "new-prompt", "recovery_id": rec_id}, server)
+            with self.assertRaisesRegex(ValueError, "Meshy Recover Task"):
+                self.run_job(kind, {"prompt": "new-prompt", "allow_next_paid_step": True}, server)
+        self.assertEqual(server.create_count(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

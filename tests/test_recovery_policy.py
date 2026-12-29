@@ -462,9 +462,16 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
             self.assertTrue(entry["created_at"])
             self.assertTrue(entry["status_label"])
 
-            # 4. Manual recovery via in-place recovery_id -> 0 creates, delivers output, removes record.
+            # 4. Manual recovery: built-in 3 cards retain direct recovery_id compatibility; custom cards reject
+            #    in-card recovery_id (0 creates) and recover exclusively via standalone Meshy Recover Task (0 creates).
             before = server.create_count()
-            recovered, _, _ = self.run_job(kind, {**fields, "recovery_id": entry["id"]}, server)
+            if kind in ("imagegen", "image", "rig"):
+                recovered, _, _ = self.run_job(kind, {**fields, "recovery_id": entry["id"]}, server)
+            else:
+                with self.assertRaisesRegex(ValueError, "Meshy Recover Task"):
+                    self.run_job(kind, {**fields, "recovery_id": entry["id"]}, server)
+                failed_selection_creates += server.create_count() - before
+                recovered, _, _ = self.run_job("recover", {"recovery_id": entry["id"]}, server)
             resumed_creates += server.create_count() - before
             self.assertTrue(recovered.get("task_id"), kind)
             self.assertEqual(self.list_runs(kind), [], kind)
@@ -829,10 +836,11 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not on PATH")
-        script = ROOT / "tests" / "test_host_e2e.mjs"
-        self.assertTrue(script.is_file(), "Missing Node host simulation test")
-        proc = subprocess.run([node, str(script)], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        for name in ("test_host_e2e.mjs", "test_standalone_recovery_e2e.mjs"):
+            script = ROOT / "tests" / name
+            self.assertTrue(script.is_file(), f"Missing Node host simulation test {name}")
+            proc = subprocess.run([node, str(script)], cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, f"{name} stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
 
 
 if __name__ == "__main__":

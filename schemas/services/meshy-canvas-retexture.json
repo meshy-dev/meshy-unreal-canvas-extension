@@ -69,7 +69,6 @@
       "ai_model": "{{params.ai_model}}",
       "enable_pbr": "{{params.enable_pbr}}",
       "texture_resolution": "{{params.texture_resolution}}",
-      "recovery_id": "{{params._meshy_recovery_id}}",
       "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
