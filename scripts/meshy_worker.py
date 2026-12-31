@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen
 import meshy_auth
 import meshy_runs
 import meshy_store
-from meshy_mcp import INVALID_PARAMS, Client, NetworkError, RpcError, ToolError, ToolUnavailable
+from meshy_mcp import INVALID_PARAMS, Client, CreateRejected, NetworkError, RpcError, ToolError, ToolUnavailable
 
 WAIT_SECONDS = 10  # get_task answers as soon as the task finishes, or after this long; Stop is checked in between
 POLL_SECONDS = 3  # the least time between two get_task calls
@@ -616,7 +616,8 @@ class Jobs:
             self.job.raise_if_cancelled()
         except BaseException:
             # No dispatch yet. Undo only this pending step, including a Stop after saving it.
-            self.drop(tool)
+            if self.run:
+                self.run.drop_pending(tool)
             raise
 
     def send(self, tool: str, arguments: dict, *, earlier: bool = False) -> str:
@@ -625,9 +626,11 @@ class Jobs:
         self._before_create(tool)
         try:
             result = self.client.call(tool, arguments)
-        except meshy_auth.SignInRequired:
+        except (meshy_auth.SignInRequired, CreateRejected):
             # No bearer was sent, or it was explicitly rejected with 401.
-            self.drop(tool)
+            if self.run:
+                self.run.drop_pending(tool)
+            self.job.raise_if_cancelled()
             raise
         except (*OUTAGES, URLError, OSError):
             if self.run:
@@ -653,7 +656,7 @@ class Jobs:
             if isinstance(error, ToolUnavailable) or error.code == INVALID_PARAMS:
                 self.drop(tool)
             raise
-        if result.get("task_id"):
+        if meshy_runs.valid_task_id(result.get("task_id")):
             return result["task_id"]
         if self.run:
             self.run.set_state("result_unknown")
@@ -744,6 +747,8 @@ class Jobs:
             status = task.get("status", "")
             progress = max(0, min(100, int(task.get("progress") or 0)))
             if status == DONE:
+                if task.get("task_id") != task_id:
+                    raise ValueError("The returned task ID changed. Refresh and retry the saved task.")
                 if self.run:
                     final_tool = self.run.expected_steps[-1] if self.run.expected_steps else None
                     is_final = (final_tool is None) or (self.run.steps.get(final_tool, {}).get("task_id") == task_id)
@@ -765,9 +770,9 @@ class Jobs:
                 unknown_since = asked if unknown_since is None else unknown_since
                 if self.clock() - unknown_since > UNKNOWN_PATIENCE:
                     if self.run:
-                        self.run.set_state("result_unknown")
-                    raise RuntimeError("Meshy cannot say whether this started. The local record is kept and nothing "
-                                       f"new was started: look for it at {WORKSPACE_URL} first")
+                        self.run.set_state("status_unknown")
+                    raise RuntimeError("Meshy cannot say whether this task finished. The task ID is saved. "
+                                       "Check again in Meshy Recover Task.")
             self.tick(f"{label}: {progress}%", start + (end - start) * progress / 100)
             self.pause(max(0.0, POLL_SECONDS - (self.clock() - asked)))
         raise RuntimeError(f"Meshy {label.lower()} took longer than {TASK_TIMEOUT // 60} minutes. Recover it later "
@@ -870,11 +875,13 @@ class Jobs:
         return dest.resolve()
 
     def _download_images(self, task: dict) -> list[str]:
-        links = [url for url in task.get("image_urls") or [] if isinstance(url, str) and url]
-        if not links:
-            if not self.recovering:
-                self.spent(task["task_id"])
-            raise RuntimeError("Meshy returned no picture")
+        links = task.get("image_urls")
+        if not isinstance(links, list) or not links:
+            raise RuntimeError("Meshy returned no pictures. Retry the saved task.")
+        if self.run:
+            self.run.check_image_count(task["task_id"], len(links))
+        if any(not _text(link) for link in links) or len(set(links)) != len(links):
+            raise RuntimeError("Meshy returned an incomplete picture list. Retry the saved task.")
         self.tick("Downloading the picture", 0.92)
         return [str(self.fetch(url, f"meshy-image-{i + 1}.png", _image_suffix)) for i, url in enumerate(links)]
 
@@ -1332,12 +1339,15 @@ class Jobs:
 
             def finish(result: dict) -> dict:
                 self._owner()
-                result["text"] = f"Recovered {type_label} ({result['task_id']})"
-                if expected_kind is not None:  # Built-in cards use their own single-output transport.
+                result["text"] = f"Retrieved {type_label}" if recent else f"Recovered {type_label} ({result['task_id']})"
+                if expected_kind is not None:  # Built-in cards use their own output mapping.
                     self.run.forget()
                 else:
-                    # The standalone adapter confirms only after receiving a complete, typed result.
-                    result["asset_path"] = result["image_path" if kind == "imagegen" else "glb_path"]
+                    # Keep the primary asset for existing cards. A nonempty JSON string preserves
+                    # ordering through the same worker transport used by the task list.
+                    paths = result["image_paths"] if kind == "imagegen" else [result["glb_path"]]
+                    result["asset_path"] = paths[0]
+                    result["assets_json"] = json.dumps({"count": len(paths), "paths": paths})
                     result["receipt"] = self.run.delivery_receipt(self.bucket)
                 return result
 
@@ -1349,13 +1359,9 @@ class Jobs:
                         or self._account(interactive=False)[:2] != (acct, site)):
                     raise ValueError("The task or account changed. Refresh recent results.")
                 if kind == "imagegen":
-                    asset = self._download_images(task)[0]
-                else:
-                    animation = self.run.summary.get("animation") if kind == "rig" else None
-                    asset = str(self.download(task, "meshy.glb", animation))
-                self._owner()
-                return {"asset_path": asset, "receipt": self.run.delivery_receipt(self.bucket),
-                        "text": f"Retrieved {type_label}"}
+                    return finish({"image_paths": self._download_images(task)})
+                animation = self.run.summary.get("animation") if kind == "rig" else None
+                return finish({"glb_path": str(self.download(task, "meshy.glb", animation))})
 
             if kind == "imagegen":
                 tool = next((t for t in ("image_to_image", "text_to_image") if t in self.run.steps),
@@ -1367,6 +1373,8 @@ class Jobs:
             # Even a poll of an already accepted second task consumes this click's approval.
             # If the poll reports failure, a later attempt needs a new confirmation.
             approved = self._verify_next_step_approval(allow_next, bound_rec, next_token)
+            if approved and self.run.state == "status_unknown":
+                raise ValueError("Check the saved task status without approval first. Approve a later step separately.")
             if kind == "text":
                 if "text_to_3d_refine" in self.run.steps:
                     task = self.pick_up("text_to_3d_refine", "Texture", 0.52, 0.95)

@@ -59,6 +59,7 @@ STATUS_LABELS = {
     "ready_to_download": "Ready to download",
     "awaiting_next_step": "Step 1 ready (approval required for next paid step)",
     "result_unknown": "Unconfirmed (check workspace)",
+    "status_unknown": "Task ID saved (check status again)",
 }
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
@@ -163,14 +164,17 @@ def _infer_kind(steps: dict) -> str:
     return "unknown"
 
 
+def valid_task_id(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
 def _infer_state(steps: dict, raw_state: str | None = None) -> str:
-    if raw_state in STATUS_LABELS:
-        if any(not req.get("task_id") for req in steps.values()):
-            return "result_unknown"
-        return raw_state
-    if any(not req.get("task_id") for req in steps.values()):
+    if any(not valid_task_id(req.get("task_id")) for req in steps.values()):
         return "result_unknown"
-    return "running"
+    # Older records used result_unknown for both a lost create reply and an inconclusive poll.
+    if raw_state == "result_unknown":
+        return "status_unknown"
+    return raw_state if raw_state in STATUS_LABELS else "running"
 
 
 def _lock_path(record_path: Path) -> Path:
@@ -308,7 +312,7 @@ class Run:
         return all(now - float(req.get("at") or 0.0) >= KEEP_SECONDS for req in self.steps.values())
 
     def has_unconfirmed_step(self) -> bool:
-        return self.state == "result_unknown" or any(not req.get("task_id") for req in self.steps.values())
+        return any(not valid_task_id(req.get("task_id")) for req in self.steps.values())
 
     def latest_task_id(self) -> str:
         task_id = ""
@@ -370,6 +374,16 @@ class Run:
                 del self.steps[name]
             self._write()
 
+    def drop_pending(self, tool: str) -> None:
+        """Discard only an unsent or explicitly rejected create. Its paid predecessor stays retryable."""
+        if tool not in self.steps or self.steps[tool].get("task_id"):
+            return
+        del self.steps[tool]
+        if self.steps and tool in ("text_to_3d_refine", "animate_model"):
+            self.summary["retry_second"] = True
+            self.state = "awaiting_next_step"
+        self._write()
+
     def retry_second_step(self, task_id: str) -> bool:
         """Only a terminal failure of a known second task can return us to step one."""
         if self.archived or self.legacy or self.has_unconfirmed_step():
@@ -387,14 +401,34 @@ class Run:
         for tool in [tool for tool, req in self.steps.items() if req.get("task_id") == task_id]:
             self.drop(tool)
 
+    def check_image_count(self, task_id: str, count: int) -> None:
+        """Keep a partial download or a shorter retry from closing an entire image task."""
+        if len(self.steps) != 1 or self.latest_task_id() != task_id:
+            raise RuntimeError("The saved picture task changed. Refresh and retry.")
+        step = next(iter(self.steps.values()))
+        if "image_count" in step:
+            if step["image_count"] != count:
+                raise RuntimeError("Meshy returned a different number of pictures. Retry the saved task.")
+        elif not self.archived:
+            # Save before the first fetch. Old archives have no count and must stay read-only.
+            step["image_count"] = count
+            self._write()
+
     def delivery_receipt(self, bucket: Path) -> str:
         """Bind the adapter's local acknowledgement to this account, record and exact saved steps."""
-        kind = "image" if self.kind == "imagegen" else "mesh"
+        kind = "mesh"
+        if self.kind == "imagegen":
+            count = next(iter(self.steps.values())).get("image_count")
+            kind = f"image:{count}" if count else "image"
         snapshot = json.dumps([bucket.name, self.id, self.kind, self.steps], sort_keys=True)
         return kind + ":" + hashlib.sha256(snapshot.encode()).hexdigest()
 
     def mark_delivered(self, bucket: Path, receipt: str) -> None:
-        if not self.steps or self.has_unconfirmed_step() or receipt != self.delivery_receipt(bucket):
+        # An old adapter could acknowledge only the first picture. Do not close an unfinished
+        # image task until this worker has recorded the number to deliver.
+        incomplete = self.kind == "imagegen" and not self.archived and not any(
+            step.get("image_count") for step in self.steps.values())
+        if incomplete or not self.steps or self.has_unconfirmed_step() or receipt != self.delivery_receipt(bucket):
             raise ValueError("The saved task changed before delivery. Refresh Meshy Recover Task.")
         # After a failed refine, retrieving the preview must not close the option to retry.
         if self.summary.get("retry_second") and set(self.steps) == {"text_to_3d_preview"}:

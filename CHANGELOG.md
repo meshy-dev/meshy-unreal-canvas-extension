@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- A saved task with an ID can be checked again after a long period without a clear status.
+  A request without a confirmed task ID still requires a workspace check.
+- If Meshy rejects a step and sign-in cannot refresh before retrying, you can recover the
+  completed preview or motion. Starting the next paid step requires fresh approval.
+- **Meshy Recover Task** returns all pictures from a saved image task, including recent results.
+  The first picture is active. The others are available as separate versions.
 - Refreshing tasks, choosing **Start new once** and searching for animations no longer register
   as pending generations. The Inspector can remount during Run without losing the selected task.
 - Text to 3D keeps a completed task available until the card acknowledges the model. If Canvas

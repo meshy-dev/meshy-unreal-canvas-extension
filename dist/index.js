@@ -855,6 +855,37 @@ function RecoverEditor({ node, canvasId }) {
       })));
 }
 
+// Canvas keeps the primary image active and stores sibling artifacts as separate history versions.
+function recoveredOutput({ asset, assets, receipt, text } = {}) {
+  const invalid = new Error("Meshy returned invalid recovered output. Refresh and retry the saved task.");
+  if (typeof text !== "string" || !text.trim() || typeof receipt !== "string" || typeof asset !== "string") {
+    throw invalid;
+  }
+  if (/^mesh:[a-f0-9]{64}$/.test(receipt) && /\.glb$/i.test(asset)) {
+    return { outputFilePaths: { "output.glb": asset }, outputValues: { text } };
+  }
+  let files;
+  try {
+    files = JSON.parse(assets);
+  } catch {
+    throw invalid;
+  }
+  const { count, paths } = files ?? {};
+  const image = /^image:(?:([1-9]\d*):)?[a-f0-9]{64}$/.exec(receipt);
+  if (!image || !Array.isArray(paths) || !count || paths.length !== count || paths[0] !== asset ||
+      (image[1] && Number(image[1]) !== count)) throw invalid;
+  const directory = asset.slice(0, Math.max(asset.lastIndexOf("/"), asset.lastIndexOf("\\")) + 1);
+  const versions = paths.map((file, index) => {
+    if (typeof file !== "string" || !directory || !file.startsWith(directory)) throw invalid;
+    const name = /^meshy-image-(\d+)(\.(?:png|jpe?g|webp))$/i.exec(file.slice(directory.length));
+    if (!name || name[1] !== String(index + 1)) throw invalid;
+    return { outputFilePaths: { ["image" + name[2]]: file }, outputValues: { image: file, text } };
+  });
+  const [primary, ...others] = versions;
+  if (others.length) primary.additionalArtifacts = others;
+  return primary;
+}
+
 registerNodeKind({
   kind: "meshyCanvas.recover",
   editor: RecoverEditor,
@@ -878,18 +909,10 @@ registerNodeKind({
       const result = await runWorkerJob("meshy-canvas-recover", {
         params: ephemeralWorkerFields(intent),
       }, { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
-      const { asset, receipt, text } = result ?? {};
-      const image = typeof receipt === "string" && /^image:[a-f0-9]{64}$/.test(receipt);
-      const mesh = typeof receipt === "string" && /^mesh:[a-f0-9]{64}$/.test(receipt);
-      const name = typeof asset === "string" ? asset.split(/[\\/]/).pop() : "";
-      if (typeof text !== "string" || !text.trim() || !name ||
-          !(mesh && /\.glb$/i.test(name) || image && /\.(png|jpe?g|webp)$/i.test(name))) {
-        throw new Error("Meshy returned invalid recovered output. Refresh and retry the saved task.");
-      }
-      const out = { outputFilePaths: { [mesh ? "output.glb" : name]: asset }, outputValues: { text } };
+      const out = recoveredOutput(result ?? {});
       if (signal?.aborted) throw new Error("Meshy recovery stopped before delivery.");
       const ack = await runTaskListJob({
-        delivered_id: intent.recoveryId, delivery_receipt: receipt,
+        delivered_id: intent.recoveryId, delivery_receipt: result.receipt,
       }, signal);
       if (ack?.delivered !== true) throw new Error("Could not confirm Meshy recovery. Retry the selected task.");
       if (!recent) clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);

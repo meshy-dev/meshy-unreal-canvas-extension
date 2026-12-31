@@ -34,6 +34,7 @@ let stopOnTool = "";
 let forceCreateOutcome = "";
 let runCounter = 0;
 let recoveryFault = "";
+let receiptCalls = 0;
 
 function renderTemplate(template, params, inputs) {
   if (typeof template !== "string") return template;
@@ -46,6 +47,7 @@ function renderTemplate(template, params, inputs) {
 function callPythonWorker(schemaId, body = {}) {
   const schema = JSON.parse(fs.readFileSync(path.join(ROOT, "schemas", "services", `${schemaId}.json`), "utf8"));
   const kind = workerSpec.jobs[schemaId];
+  if (kind === "runs" && body.params?.delivery_receipt) receiptCalls++;
   assert.ok(kind, `Missing worker job mapping for ${schemaId}`);
   const fields = {};
   for (const [k, v] of Object.entries(schema.transport.inputs || {})) {
@@ -122,7 +124,9 @@ class MockClient:
             ttype = srv["types"].get(tid, "rigging" if tid.startswith("rig_model-") else "text-to-3d-preview")
             return {
                 "task_id": tid, "status": "SUCCEEDED", "progress": 100, "formats": ["glb"],
-                "image_urls": ["https://assets.meshy.ai/e2e.png"], "task_type": ttype,
+                "image_urls": (["https://assets.meshy.ai/one.png", "https://assets.meshy.ai/two.png"]
+                               if cfg["account"] == "acct-pictures" else ["https://assets.meshy.ai/e2e.png"]),
+                "task_type": ttype,
                 "texturable": ttype == "text-to-3d-preview",
             }
         if name == "download_model":
@@ -137,7 +141,8 @@ class MockClient:
 def opener(req, timeout=None):
     if req.get_method() == "PUT": return Resp(b"")
     if "/model.glb" in req.full_url: return Resp(glb(req.full_url.encode()[-16:]))
-    return Resp(b"\\x89PNG\\r\\n\\x1a\\n" + b"\\0" * 16)
+    marker = 2 if req.full_url.endswith("/two.png") else 1
+    return Resp(b"\\x89PNG\\r\\n\\x1a\\n" + b"\\0" * 16 + bytes([marker]))
 job = Job(cfg["fields"])
 client = MockClient(job)
 with mock.patch.object(meshy_store, "state_dir", return_value=Path(cfg["state_dir"])), \\
@@ -172,6 +177,16 @@ with mock.patch.object(meshy_store, "state_dir", return_value=Path(cfg["state_di
   if (kind === "recover" && recoveryFault === "text") return { text: "Recovered" };
   if (kind === "recover" && recoveryFault === "wrongType") return { ...mapped, asset: "wrong.png" };
   if (kind === "recover" && recoveryFault === "array") return { ...mapped, asset: [mapped.asset] };
+  if (kind === "recover" && activeAccount === "acct-pictures" && recoveryFault) {
+    const { count, paths } = JSON.parse(mapped.assets ?? '{"paths":[]}');
+    if (recoveryFault === "missing") return { ...mapped, assets: undefined };
+    if (recoveryFault === "truncated") paths.pop();
+    if (recoveryFault === "reversed") paths.reverse();
+    if (recoveryFault === "duplicate") paths[1] = paths[0];
+    if (recoveryFault === "wrongExtension") paths[1] += ".glb";
+    if (recoveryFault === "shortCount") return { ...mapped, assets: JSON.stringify({ count: 1, paths: [paths[0]] }) };
+    return { ...mapped, assets: JSON.stringify({ count, paths }) };
+  }
   return mapped;
 }
 
@@ -541,6 +556,62 @@ async function exerciseCanvasRecovery() {
   console.log("Canvas recovery: helper isolation, remount, owner, FIFO, cold retry and receipt checks passed");
 }
 
+async function exerciseImageVersions() {
+  const def = uiKinds.get("meshyCanvas.recover");
+  const node = def.factory();
+  node.id = "saved-recover";
+  // A saved recovery card still has a single image pin and no new parameters.
+  node.params = { _pendingExecutions: [] };
+  nodeStore.set(node.id, node);
+  const props = { node, canvasId: "pictures", inputs: {} };
+  const view = createMount(def.editor);
+  const field = (key) => findRowControl(view.render(props), key).props;
+  const run = async () => {
+    const select = field("recovery_record_id");
+    select.onChange(select.options[1].value);
+    return def.adapter.run(props);
+  };
+  const check = (result) => {
+    const versions = [result, ...(result.additionalArtifacts ?? [])];
+    assert.equal(versions.length, 2, "Both pictures must have their own history version");
+    for (const [i, version] of versions.entries()) {
+      const filename = version.outputFilePaths["image.png"];
+      assert.equal(version.outputValues.image, filename);
+      assert.match(version.outputValues.text, /Recovered|Retrieved/);
+      assert.equal(path.basename(filename), "meshy-image-" + (i + 1) + ".png");
+      assert.equal(fs.readFileSync(filename).at(-1), i + 1);
+      if (i) assert.equal(version.additionalArtifacts, undefined);
+    }
+  };
+  activeAccount = "acct-pictures";
+  stopOnTool = "get_task";
+  assert.throws(() => callPythonWorker("meshy-canvas-imagegen", { params: { prompt: "two birds" } }), /Cancelled/);
+  stopOnTool = "";
+  const before = getCreates();
+  await field("refresh").onClick();
+  for (const recent of [false, true]) {
+    if (recent) await field("recent_results").onClick();
+    const id = field("recovery_record_id").options[1].value;
+    assert.equal(id.startsWith("recent:"), recent);
+    for (recoveryFault of ["missing", "truncated", "shortCount", "reversed", "duplicate", "wrongExtension"]) {
+      const sent = receiptCalls;
+      await assert.rejects(run, /invalid recovered output/);
+      assert.equal(receiptCalls, sent);
+      await field("refresh").onClick();
+      assert.equal(field("recovery_record_id").options[1].value, id);
+    }
+    recoveryFault = "";
+    const sent = receiptCalls;
+    check(await run());
+    assert.equal(receiptCalls, sent + 1);
+    assert.equal(getCreates(), before);
+  }
+  assert.deepEqual(node.params, { _pendingExecutions: [] });
+  view.unmount();
+  activeAccount = "acct-a";
+  console.log("All image versions available for unfinished and recent results, no partial acknowledgment");
+}
+
 const counters = {
   normal_new_creates: 0,
   explicit_start_new_creates: 0,
@@ -756,6 +827,7 @@ try {
       counters.recovery_creates += getCreates() - before;
       const imgFile = Object.values(imgOut.outputFilePaths || {})[0];
       assert.ok(imgFile && fs.existsSync(imgFile), "Imagegen recovered PNG must exist");
+      assert.equal(imgOut.additionalArtifacts, undefined);
       recoveredKinds.push("imagegen");
     } else {
       before = getCreates();
@@ -1009,6 +1081,7 @@ try {
   assert.equal(counters.explicit_approved_next_step_creates, 2, "Expected 2 explicit next-step creates (animate + text)");
   assert.equal(counters.explicit_start_new_creates, 1, "Expected 1 explicit start-new create");
   await exerciseCanvasRecovery();
+  await exerciseImageVersions();
   console.log(JSON.stringify({ ok: true, counters, recovered_kinds: recoveredKinds }));
 } finally {
   for (const r of realms.values()) r.loadController.abort();

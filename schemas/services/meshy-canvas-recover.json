@@ -21,6 +21,7 @@
     },
     "outputs": {
       "asset": "asset_path",
+      "assets": "assets_json",
       "receipt": "receipt",
       "text": "text"
     }

@@ -850,14 +850,235 @@ class RecoveryTests(WorkerCase):
     def test_a_task_meshy_cannot_say_it_started_is_kept_and_not_waited_forever(self):
         server = FakeServer({"get_task": [{"status": "RESULT_UNKNOWN", "progress": 0}] * 1000})
         clock = Clock()
-        with self.assertRaisesRegex(RuntimeError, "cannot say whether this started. .* look for it at https"):
+        with self.assertRaisesRegex(RuntimeError, "cannot say whether this task finished.*task ID is saved"):
             self.run_on(server, "text", clock=clock)
         self.assertLess(clock.now, 2 * meshy_worker.UNKNOWN_PATIENCE)
         server.script = {}
-        # Record is preserved as result_unknown so retrying does not silently start a second paid task.
-        with self.assertRaisesRegex(RuntimeError, "has not confirmed"):
-            self.run_on(server, "text")
+        self.assertGreater(clock.now, meshy_worker.UNKNOWN_PATIENCE)
+        server.calls.clear()
+        result = self.run_on(server, "text")
+        self.assertEqual(result["task_id"], "text_to_3d_preview-1")
+        self.assertEqual(set(server.names()), {"get_task", "download_model"})
         self.assertEqual(server.made, 1)
+
+    def test_image_recovery_validates_every_link_and_retries_the_whole_set(self):
+        server = FakeServer()
+        self.stopped_when(server, "get_task", "imagegen")
+        account = meshy_auth.account_site()
+        rid = meshy_runs.list_records(*account)[0]["id"]
+        links = ["https://assets.meshy.ai/a.png", "https://assets.meshy.ai/b.png"]
+        self.image_bytes = b"\x89PNG\r\n\x1a\n...."
+
+        def recover(selection, urls):
+            server.script = {"get_task": [{"task_id": "text_to_image-1", "status": "SUCCEEDED", "image_urls": urls}]}
+            return self.run_job("recover", {"recovery_id": selection}, server)[2]
+
+        bucket = meshy_runs.account_bucket(*account)
+        stale = meshy_runs.Run(bucket / (rid + ".json")).delivery_receipt(bucket)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": stale})
+        for urls in ([], [links[0], None], ["", links[1]], [links[0], links[0]], links[:1]):
+            with self.assertRaises((RuntimeError, ValueError)):
+                recover(rid, urls)
+        with mock.patch.object(self, "opener", side_effect=[FakeResponse(self.image_bytes), FakeResponse(b"bad")]):
+            with self.assertRaisesRegex(ValueError, "picture"):
+                recover(rid, links)
+        self.assertEqual(meshy_runs.list_recent(*account), [])
+        self.assertEqual(meshy_runs.list_records(*account)[0]["id"], rid)
+        with self.assertRaisesRegex(RuntimeError, "picture"):
+            recover(rid, links[:1])
+        result = recover(rid, links)
+        self.assertEqual([Path(p).name for p in result["image_paths"]], ["meshy-image-1.png", "meshy-image-2.png"])
+        self.assertEqual(result["asset_path"], result["image_paths"][0])
+        self.assertEqual(meshy_runs.list_recent(*account), [])
+        self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+        choice = meshy_runs.list_recent(*account)[0]["id"]
+        with self.assertRaisesRegex(RuntimeError, "picture"):
+            recover(choice, links[:1])
+        recent = recover(choice, links)
+        self.assertEqual(len(recent["image_paths"]), 2)
+        self.assertEqual([req.full_url for req in self.opened[-2:]], links)
+        self.assertEqual(len(server.ids("text_to_image")), 1)
+
+        # Archives written by older versions have no picture count. Read all available pictures
+        # without rewriting the archive or invalidating its recent-result selection.
+        archive = bucket / (rid + ".delivered")
+        raw = json.loads(archive.read_text())
+        del raw["steps"]["text_to_image"]["image_count"]
+        archive.write_text(json.dumps(raw))
+        original = archive.read_bytes()
+        choice = meshy_runs.list_recent(*account)[0]["id"]
+        server.calls.clear()
+        recent = recover(choice, links)
+        self.assertEqual(len(recent["image_paths"]), 2)
+        self.run_on(server, "runs", {"delivered_id": choice, "delivery_receipt": recent["receipt"]})
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(server.names(), ["get_task"])
+
+    def test_known_id_recovers_after_unknown_polls_including_older_records(self):
+        for textured in (False, True):
+            with self.subTest(textured=textured):
+                server = FakeServer()
+                fields = {**self.fields("text"), "should_texture": textured}
+                task = ("text_to_3d_refine-2" if textured else "text_to_3d_preview-1")
+                server.states[task] = [("RESULT_UNKNOWN", 0)]
+                with self.assertRaisesRegex(RuntimeError, "cannot say"):
+                    self.run_on(server, "text", fields)
+                account = meshy_auth.account_site()
+                rid = meshy_runs.list_records(*account)[0]["id"]
+                path = meshy_runs.account_bucket(*account) / (rid + ".json")
+                raw = json.loads(path.read_text())
+                raw["state"] = "result_unknown"  # Existing records used this for both kinds of uncertainty.
+                path.write_text(json.dumps(raw))
+                server.calls.clear()
+                server.states[task] = [("SUCCEEDED", 100)]
+                result = self.run_on(server, "recover", {"recovery_id": rid})
+                self.assertEqual(result["task_id"], task)
+                self.assertEqual(server.names(), ["get_task", "download_model"])
+                self.assertTrue(all(args["task_id"] == task for _, args in server.calls))
+                self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+                self.assertEqual(meshy_runs.list_records(*account), [])
+
+    def test_unknown_preview_never_authorizes_a_texture(self):
+        server = FakeServer(states={"text_to_3d_preview-1": [("RESULT_UNKNOWN", 0)]})
+        fields = {**self.fields("text"), "should_texture": True}
+        with self.assertRaisesRegex(RuntimeError, "cannot say"):
+            self.run_on(server, "text", fields)
+        record = meshy_runs.list_records(*meshy_auth.account_site())[0]
+        self.assertFalse(record["result_unknown"])
+        self.assertFalse(record["awaiting_next_step"])
+        rid = record["id"]
+        server.calls.clear()
+        server.states["text_to_3d_preview-1"] = [("SUCCEEDED", 100)]
+        approval = {"recovery_id": rid, "allow_next_paid_step": True,
+                    "next_step_record_id": rid, "next_step_token": "old-approval"}
+        with self.assertRaisesRegex(ValueError, "status"):
+            self.run_on(server, "recover", approval)
+        with self.assertRaisesRegex(RuntimeError, "not started automatically"):
+            self.run_on(server, "text", fields)
+        with self.assertRaisesRegex(ValueError, "already been used"):
+            self.run_on(server, "recover", approval)
+        self.assertEqual(set(server.names()), {"get_task"})
+        self.assertEqual(server.made, 1)
+
+    def test_unusable_task_ids_cannot_be_polled_or_approve_a_step(self):
+        for index, bad in enumerate(("  ", 42, None)):
+            server = FakeServer({"text_to_3d_preview": [{"task_id": bad, "status": "RESULT_UNKNOWN"}]})
+            fields = {**self.fields("text"), "prompt": f"unknown-{index}", "should_texture": True}
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                self.run_on(server, "text", fields)
+            rid = next(r["id"] for r in meshy_runs.list_records(*meshy_auth.account_site())
+                       if r["detail"] == fields["prompt"])
+            server.calls.clear()
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                self.run_on(server, "text", fields)
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                self.run_on(server, "recover", {"recovery_id": rid, "allow_next_paid_step": True,
+                                               "next_step_record_id": rid, "next_step_token": "unused"})
+            self.assertEqual(server.calls, [])
+
+    def run_rejected_create(self, server, kind, fields, rejected_tool, *, after="unavailable"):
+        """Run a real transport against a fake token endpoint and a scripted tool server."""
+        client = meshy_mcp.Client()
+        client._initialized = True
+        attempts = []
+
+        def http(method, url, *, body=None, form=None, **kwargs):
+            if form:
+                if after == "unavailable":
+                    return 503, {}, b"{}"
+                if after == "timeout":
+                    raise TimeoutError()
+                if after == "stop":
+                    self.job.stopped = True
+                return 200, {}, json.dumps({"access_token": fake_jwt("acct-default", "2"),
+                                             "expires_in": 900}).encode()
+            name = body["params"]["name"]
+            args = body["params"]["arguments"]
+            if name == rejected_tool:
+                attempts.append(args["request_id"])
+                if len(attempts) == 1:
+                    return 401, {"www-authenticate": "Bearer invalid_token"}, b""
+                server.call(name, args)
+                raise TimeoutError("reply lost")
+            return 200, {}, json.dumps({"id": body["id"],
+                                        "result": {"structuredContent": server.call(name, args)}}).encode()
+
+        with (mock.patch.object(meshy_auth, "http", http),
+              mock.patch.object(meshy_auth, "sign_in", side_effect=AssertionError)):
+            with self.assertRaises(Stopped if after == "stop" else RuntimeError) as caught:
+                self.run_on(client, kind, fields)
+        self.assertEqual(len(attempts), 2 if after == "lost" else 1)
+        self.assertEqual(len(set(attempts)), 1)
+        return str(caught.exception)
+
+    def test_rejected_first_create_and_failed_refresh_leave_no_pending_charge(self):
+        for after in ("unavailable", "timeout", "stop"):
+            with self.subTest(after=after):
+                self._sign_in_default()
+                server = FakeServer()
+                fields = {**self.fields("text"), "prompt": after}
+                self.run_rejected_create(server, "text", fields, "text_to_3d_preview", after=after)
+                self.assertEqual(server.made, 0)
+                pending = meshy_runs.list_records(*meshy_auth.account_site())
+                self.assertNotIn(after, [r["detail"] for r in pending])
+                self.run_on(server, "text", fields)
+                self.assertEqual(server.made, 1)
+
+    def test_refresh_failure_during_fresh_texture_keeps_the_preview(self):
+        server = FakeServer()
+        fields = {**self.fields("text"), "should_texture": True}
+        self.run_rejected_create(server, "text", fields, "text_to_3d_refine")
+        record, = meshy_runs.list_records(*meshy_auth.account_site())
+        self.assertTrue(record["awaiting_next_step"])
+        self.assertFalse(record["result_unknown"])
+        with self.assertRaisesRegex(RuntimeError, "not started automatically"):
+            self.run_on(server, "text", fields)
+        self.assertEqual(server.made, 1)
+        self.assertEqual(self.recover_last(server, "text", allow_next=True)["task_id"], "text_to_3d_refine-2")
+
+    def test_rejected_continuation_keeps_first_step_and_requires_fresh_approval(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            with self.subTest(kind=kind):
+                server = FakeServer()
+                self.stopped_when(server, first, kind, fields)
+                rid = meshy_runs.list_records(*meshy_auth.account_site(), kind=kind)[0]["id"]
+                approval = {"recovery_id": rid, "allow_next_paid_step": True,
+                            "next_step_record_id": rid, "next_step_token": "rejected-" + kind}
+                self.run_rejected_create(server, "recover", approval, second)
+                self.assertEqual(server.made, 1)
+                self._sign_in_default("another")
+                with self.assertRaisesRegex(ValueError, "account"):
+                    self.run_on(server, "recover", {"recovery_id": rid})
+                self._sign_in_default()
+                if kind == "text":
+                    result = self.run_on(server, "recover", {"recovery_id": rid})
+                    self.assertEqual(result["task_id"], first + "-1")
+                    self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Motion.*kept"):
+                        self.run_on(server, "recover", {"recovery_id": rid})
+                with self.assertRaisesRegex(ValueError, "already been used"):
+                    self.run_on(server, "recover", approval)
+                self.assertEqual(server.made, 1)
+                result = self.run_on(server, "recover", {**approval, "next_step_token": "fresh-" + kind})
+                self.assertEqual((result["task_id"], len(server.ids(first))), (second + "-2", 1))
+
+    def test_refresh_success_then_lost_create_reply_cannot_be_replayed(self):
+        for textured in (False, True):
+            self._sign_in_default()
+            server = FakeServer()
+            fields = {**self.fields("text"), "should_texture": textured}
+            tool = "text_to_3d_refine" if textured else "text_to_3d_preview"
+            message = self.run_rejected_create(server, "text", fields, tool, after="lost")
+            self.assertIn("not confirmed", message)
+            self.assertEqual(server.made, 2 if textured else 1)
+            server.calls.clear()
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                self.run_on(server, "text", fields)
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                self.recover_last(server, "text", allow_next=True)
+            self.assertEqual(server.calls, [])
 
     def test_a_generation_whose_create_failed_gets_a_new_request(self):
         server = FakeServer({"image_to_3d": [meshy_mcp.ToolError("image_to_3d: " + UNAVAILABLE + SPENT)]})

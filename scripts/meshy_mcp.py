@@ -49,6 +49,10 @@ class RpcError(RuntimeError):
         self.code = code
 
 
+class CreateRejected(RuntimeError):
+    """The server rejected a create with 401 and refreshing failed before a second dispatch."""
+
+
 class NetworkError(RuntimeError):
     """Meshy could not be reached, or answered that it is busy or broken (HTTP 429 or 5xx), after a few quick retries.
     The call may be tried again."""
@@ -99,7 +103,16 @@ class Client:
                 continue
             if status == 401 and not refreshed and "invalid_token" in response_headers.get("www-authenticate", ""):
                 refreshed = True
-                self._token = meshy_auth.access_token(self.tick, rejected=self._token, interactive=self.interactive)
+                try:
+                    self._token = meshy_auth.access_token(self.tick, rejected=self._token, interactive=self.interactive)
+                except Exception as error:
+                    # Only this refresh is known to be between a definitive rejection and any retry.
+                    # A failure of the next HTTP request must retain the pending create.
+                    if (not allow_transport_retry and message.get("method") == "tools/call"
+                            and message["params"]["name"] in CREATE_TOOLS):
+                        raise CreateRejected("Meshy rejected this step and could not refresh the sign-in. "
+                                             "Check your sign-in and recover any earlier step.") from error
+                    raise
                 continue
             if status == 401:
                 self._token = None
