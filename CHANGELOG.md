@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Refreshing tasks, choosing **Start new once** and searching for animations no longer register
+  as pending generations. The Inspector can remount during Run without losing the selected task.
+- Text to 3D keeps a completed task available until the card acknowledges the model. If Canvas
+  cannot import it afterward, use **Show recent results** in **Meshy Recover Task** to download it.
 - Paid runs stop if the account or site changes during sign-in or cannot be confirmed. A second click
   while the first run is preparing its request cannot start a duplicate task.
 - A failed texture or animation step keeps the finished preview or motion available for recovery.

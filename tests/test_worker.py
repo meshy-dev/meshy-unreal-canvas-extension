@@ -158,7 +158,14 @@ class WorkerCase(unittest.TestCase):
         job = FakeJob({"out_dir": str(self.root / f"out-{self.runs}"), **fields})
         client = client or FakeClient()
         result = getattr(meshy_worker.Jobs(job, client, sleep=lambda s: None, opener=self.opener), kind)()
+        if kind == "text":
+            self.ack_text(result, client)
         return job, client, result
+
+    def ack_text(self, result, client):
+        self.assertTrue(Path(result["glb_path"]).is_file())
+        ack = FakeJob({"delivered_id": result["record_id"], "delivery_receipt": result["receipt"]})
+        self.assertTrue(json.loads(meshy_worker.Jobs(ack, client).runs()["payload"])["delivered"])
 
     def rigged(self):
         _, _, made = self.run_job("image", {"image": str(self.image), "pose_mode": "t-pose"})
@@ -726,7 +733,10 @@ class RecoveryTests(WorkerCase):
             self.image_bytes = b"\x89PNG\r\n\x1a\n...."
         try:
             jobs = meshy_worker.Jobs(job, server, sleep=clock.sleep, opener=self.opener, clock=clock)
-            return getattr(jobs, kind)()
+            result = getattr(jobs, kind)()
+            if kind == "text":
+                self.ack_text(result, server)
+            return result
         finally:
             server.call = original
 

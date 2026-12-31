@@ -57,10 +57,8 @@ UNSPENT = NOTHING_MADE + ", and this request_id may be sent again."
 OUTAGES = (NetworkError, meshy_auth.TransientAuthError, TimeoutError)
 
 
-def _card_identity(kind: str, job: dict) -> tuple[str, str] | None:
-    """Verified host (canvas_id, node_id) for auto-resume, or None if unavailable, unverified, or invalid."""
-    if kind not in AUTO_RESUME_KINDS:
-        return None
+def _card_identity(job: dict) -> tuple[str, str] | None:
+    """Read host IDs for one-shot authorization. Only verified kinds also use them for auto-resume."""
     canvas_id = _text(job.get("_meshy_canvas_id"))
     node_id = _text(job.get("_meshy_node_id"))
     if not canvas_id or not node_id:
@@ -467,8 +465,8 @@ class Jobs:
         are its paid tools' prices; ``model``: it downloads a model, which a plan may not allow."""
         acct, site = self._owner()
         file_hashes = [fingerprint(path) for path in files]
-        card_id = _card_identity(kind, self.job)
-        card_key = meshy_runs.card_hash(acct, site, kind, card_id[0], card_id[1]) if (acct and card_id) else None
+        card_id = _card_identity(self.job)
+        target = meshy_runs.card_hash(acct, site, kind, *card_id) if card_id else None
         steps_list = list(expected_steps) if expected_steps is not None else list(costs.keys())
         meta = {"label": meshy_runs.KIND_LABELS.get(kind, kind), "output_kind": "mesh" if model else "image",
                 **(summary or {})}
@@ -482,7 +480,8 @@ class Jobs:
             account_uncertain=self.account_uncertain,
             site=site,
             kind=kind,
-            card_key=card_key,
+            card_key=target if kind in AUTO_RESUME_KINDS else None,
+            start_new_target=target,
             settings=settings,
             file_hashes=file_hashes,
             expected_steps=steps_list,
@@ -493,11 +492,14 @@ class Jobs:
             start_new_token=_start_new_token(self.job),
             pause=pause,
         ) as (self.run, self.bucket):
-            self.notice_key = card_key or meshy_runs.input_hash(kind, settings, file_hashes)
+            self.notice_key = self.run.card_key or meshy_runs.input_hash(kind, settings, file_hashes)
             self.costs, self.makes_model, self.rerun_is_free, self.checked = costs, model, repeatable, False
             yield
             self._owner()
-            self.run.forget()
+            # A successful download does not mean Canvas received the model. Text has
+            # a card adapter that acknowledges the exact record after output mapping.
+            if kind != "text":
+                self.run.forget()
 
     def balance(self) -> dict:
         try:
@@ -958,7 +960,10 @@ class Jobs:
         """Download a step's model and remember the task that made it, for the cards that work on a Meshy model."""
         glb = self.download(task, name, animation)
         remember(glb, task["task_id"], self._owner()[0])
-        return {"glb_path": str(glb), "task_id": task["task_id"]}
+        result = {"glb_path": str(glb), "task_id": task["task_id"]}
+        if not self.recovering and self.run and self.run.kind == "text":
+            result.update(record_id=self.run.id, receipt=self.run.delivery_receipt(self.bucket))
+        return result
 
     def text(self) -> dict:
         self._reject_in_card_recovery()
@@ -1250,7 +1255,13 @@ class Jobs:
                 msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."
                        if uncertain else "Sign in to a confirmed Meshy account before confirming a new generation.")
                 raise ValueError(msg)
-            token = meshy_runs.issue_start_new_token(acct, site, kind=kind)
+            if kind not in meshy_runs.KIND_LABELS or kind in meshy_runs.BUILTIN_KINDS:
+                raise ValueError("Invalid Meshy card type for Start new once.")
+            card_id = _card_identity(self.job)
+            if not card_id:
+                raise ValueError("Cannot identify the canvas and card. Reopen this card and try again.")
+            target = meshy_runs.card_hash(acct, site, kind, *card_id)
+            token = meshy_runs.issue_start_new_token(acct, site, kind=kind, target=target)
             return {"payload": json.dumps({"start_new_token": token})}
         if not acct:
             msg = ("Account identity could not be confirmed for the current sign-in. Sign in again first."

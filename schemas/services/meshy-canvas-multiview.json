@@ -107,6 +107,8 @@
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
       "pose_mode": "{{params.pose_mode}}",
+      "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
+      "_meshy_node_id": "{{params._meshy_node_id}}",
       "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {

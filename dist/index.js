@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useState } from "react";
 import {
-  registerNodeKind, baseNode, pin, runWorkerJob, loadSignal,
+  registerNodeKind, baseNode, pin, runWorkerJob, loadSignal, useCanvasStore,
   ParamRow, CustomSelect, CheckboxParamInput, NumericParamInput, inputStyle, useParamHelpers,
 } from "@merlin/plugin-api";
 
@@ -73,7 +73,7 @@ async function runMeshJob(schema, body, { node, signal, onProgress, canvasId, re
   }
 }
 const note = (text) => h("p", {
-  style: { margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--color-text-secondary)" },
+  style: { margin: "0 6px", fontSize: 12, lineHeight: 1.5, color: "var(--color-text-secondary)" },
 }, text);
 
 const buttonStyle = {
@@ -83,6 +83,8 @@ const buttonStyle = {
   fontSize: 12,
 };
 
+// Match the worker’s one-shot confirmation lifetime. Expiry only revokes approval.
+const APPROVAL_TTL_MS = 15 * 60 * 1000;
 const EMPTY_INTENT = {
   recoveryId: "",
   startNewToken: "",
@@ -91,24 +93,54 @@ const EMPTY_INTENT = {
   nextStepToken: "",
   armedParamsSig: "",
 };
-const TRANSIENT_KEYS = [
-  "_meshy_canvas_id",
-  "_meshy_node_id",
-  "_meshy_recovery_id",
-  "_meshy_start_new_token",
-  "_meshy_allow_next_step",
-  "_meshy_next_step_record_id",
-  "_meshy_next_step_token",
-  "recovery_record_id",
-  "recovery_id",
-  "start_new",
-  "allow_next_paid_step",
-];
-
-// Ephemeral per-card runtime intent store, keyed by live (canvasId, node.id). Never persisted in node.params,
-// so copying a card or saving and reopening a canvas never inherits a prior recovery selection or paid override.
+// A selection belongs to a live card. Run can unmount the Inspector without closing the canvas.
+// Never serialize intent or infer a new user action from a host execution marker.
 const pendingIntents = new Map();
-loadSignal.addEventListener("abort", () => pendingIntents.clear(), { once: true });
+const intentListeners = new Map();
+
+function notifyIntent(key) {
+  intentListeners.get(key)?.forEach((redraw) => redraw());
+}
+
+// An outstanding helper or the adapter may finish after a replacement editor mounts.
+function useCardIntent(canvasId, nodeId) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const key = intentKey(canvasId, nodeId);
+    const listeners = intentListeners.get(key) ?? new Set();
+    const redraw = () => bump((n) => n + 1);
+    listeners.add(redraw);
+    intentListeners.set(key, listeners);
+    return () => {
+      listeners.delete(redraw);
+      if (!listeners.size) {
+        intentListeners.delete(key);
+        releaseEditor(canvasId, nodeId);
+      }
+    };
+  }, [canvasId, nodeId]);
+  return getIntent(canvasId, nodeId);
+}
+
+function liveCard(state, canvasId, nodeId) {
+  return state?.canvases?.[canvasId]?.nodes?.find((node) => node.id === nodeId);
+}
+
+const unsubscribe = useCanvasStore?.subscribe?.((state) => {
+  for (const [key, entry] of pendingIntents) {
+    const node = liveCard(state, entry.canvasId, entry.nodeId);
+    if (!node || node.kind !== entry.kind || state.activeCanvasId !== entry.activeCanvasId
+        || (entry.armedParamsSig && entry.armedParamsSig !== paramsSignature(entry.defaults, node.params))) {
+      pendingIntents.delete(key);
+      notifyIntent(key);
+    }
+  }
+});
+loadSignal.addEventListener("abort", () => {
+  unsubscribe?.();
+  pendingIntents.clear();
+  intentListeners.clear();
+}, { once: true });
 
 function hostId(value) {
   return typeof value === "string" && value.trim() ? value.trim() : "";
@@ -116,6 +148,10 @@ function hostId(value) {
 
 function intentKey(canvasId, nodeId) {
   return `${hostId(canvasId)}\0${hostId(nodeId)}`;
+}
+
+function cardIdentity(canvasId, nodeId) {
+  return { _meshy_canvas_id: hostId(canvasId), _meshy_node_id: hostId(nodeId) };
 }
 
 function oneShotNonce() {
@@ -130,30 +166,58 @@ function getIntent(canvasId, nodeId) {
 
 function setIntent(canvasId, nodeId, patch) {
   const key = intentKey(canvasId, nodeId);
-  const next = { ...getIntent(canvasId, nodeId), ...patch };
-  if (!next.recoveryId && !next.startNewToken && !next.allowNextStep) {
+  const state = useCanvasStore?.getState?.();
+  const card = liveCard(state, canvasId, nodeId);
+  const next = { ...getIntent(canvasId, nodeId), ...patch, canvasId, nodeId,
+    activeCanvasId: state?.activeCanvasId, kind: card?.kind };
+  if (!hostId(canvasId) || !hostId(nodeId) || loadSignal.aborted || (state && !card)
+      || (!next.recoveryId && !next.startNewToken && !next.arming)) {
     pendingIntents.delete(key);
   } else {
     pendingIntents.set(key, next);
   }
-  return next;
+  notifyIntent(key);
 }
 
 function clearIntent(canvasId, nodeId) {
-  pendingIntents.delete(intentKey(canvasId, nodeId));
+  const key = intentKey(canvasId, nodeId);
+  if (pendingIntents.delete(key)) notifyIntent(key);
 }
 
-function paramsSignature(params) {
-  const clean = stripTransientParams(params || {});
-  const ordered = {};
-  for (const key of Object.keys(clean).sort()) ordered[key] = clean[key];
-  return JSON.stringify(ordered);
+function releaseEditor(canvasId, nodeId) {
+  // Without a live store we cannot distinguish a remount from closing and reopening.
+  if (!unsubscribe || !liveCard(useCanvasStore.getState(), canvasId, nodeId)) clearIntent(canvasId, nodeId);
+}
+
+// Only settings exposed by this card affect its override or go to the worker.
+// Canvas can update bookkeeping such as _pendingExecutions during any request.
+function cardParams(defaults, params) {
+  const result = { ...defaults };
+  for (const key of Object.keys(defaults)) {
+    if (Object.hasOwn(params ?? {}, key)) result[key] = params[key];
+  }
+  return result;
+}
+
+function paramsSignature(defaults, params) {
+  return JSON.stringify(cardParams(defaults, params));
 }
 
 // Synchronously read and disarm one-shot overrides before invoking the worker so double-clicks, stops,
 // unknown outcomes, or retries can never reuse a prior confirmation.
 function consumeIntent(canvasId, nodeId, currentParamsSig) {
   const cur = getIntent(canvasId, nodeId);
+  if (cur.arming) {
+    clearIntent(canvasId, nodeId);
+    throw new Error("Start new once was still being prepared. Check it again and wait before running.");
+  }
+  if (cur.allowNextStep) {
+    const age = Date.now() - cur.approvedAt;
+    if (!Number.isFinite(age) || age < 0 || age > APPROVAL_TTL_MS) {
+      clearIntent(canvasId, nodeId);
+      throw new Error("Approval expired. Refresh, select the saved task and approve the next paid step again.");
+    }
+  }
   const paramsMatch = currentParamsSig === undefined || !cur.armedParamsSig || cur.armedParamsSig === currentParamsSig;
   const hasApproval = paramsMatch && cur.allowNextStep && cur.recoveryId
     && cur.nextStepRecordId === cur.recoveryId && cur.nextStepToken;
@@ -181,12 +245,6 @@ function clearRecoveredIntent(canvasId, nodeId, recoveryId) {
   }
 }
 
-function stripTransientParams(params) {
-  const out = { ...params };
-  for (const key of TRANSIENT_KEYS) delete out[key];
-  return out;
-}
-
 function assertNoLegacyRecoveryParams(params) {
   if (hostId(params?.recovery_record_id) || hostId(params?.recovery_id)) {
     throw new Error(
@@ -206,8 +264,10 @@ function ephemeralWorkerFields(intent) {
   };
 }
 
-async function runTaskListJob(params, canvasId, nodeId, signal) {
-  const { payload } = await runWorkerJob("meshy-canvas-runs", { params }, { canvasId, nodeId, signal });
+// List, token issue and delivery receipts are local helpers. A nodeId would put
+// them in the card's generation queue, where an attach could consume the wrong result.
+async function runTaskListJob(params, signal) {
+  const { payload } = await runWorkerJob("meshy-canvas-runs", { params }, { signal: signal ?? loadSignal });
   try {
     return JSON.parse(payload);
   } catch {
@@ -218,78 +278,50 @@ async function runTaskListJob(params, canvasId, nodeId, signal) {
 // One-shot new-run override controls for custom generation cards. Manual task selection and next-step
 // approval live exclusively in the standalone Meshy Recover Task card so a lost selection can never fall
 // back to a paid new generation.
-function NewRunSection({ kind, node, canvasId, paramsSig = "", autoResume = false, setParam }) {
-  const [arming, setArming] = useState(false);
+function NewRunSection({ kind, node, canvasId, defaults, autoResume = false, setParam }) {
+  const paramsSig = paramsSignature(defaults, node.params);
   const [message, setMessage] = useState("");
-  const [mountedRef] = useState(() => ({ current: true }));
-  const [, bump] = useState(0);
+  const rawIntent = useCardIntent(canvasId, node.id);
 
-  // Clear unconsumed one-shot overrides when this card unmounts (e.g. closing and reopening the same canvas
-  // without unloading the extension).
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearIntent(canvasId, node.id);
-    };
-  }, [canvasId, node.id]);
-
-  // Editing card parameters immediately disarms any unconsumed one-shot override armed for earlier settings.
   useEffect(() => {
     const cur = getIntent(canvasId, node.id);
-    if (cur.armedParamsSig && paramsSig && cur.armedParamsSig !== paramsSig) {
-      setIntent(canvasId, node.id, {
-        startNewToken: "",
-        armedParamsSig: "",
-      });
-      bump((n) => n + 1);
+    if (cur.armedParamsSig && cur.armedParamsSig !== paramsSig) {
+      clearIntent(canvasId, node.id);
     }
   }, [canvasId, node.id, paramsSig]);
 
-  const rawIntent = getIntent(canvasId, node.id);
   const paramsValid = !rawIntent.armedParamsSig || !paramsSig || rawIntent.armedParamsSig === paramsSig;
   const startNewArmed = paramsValid && !!rawIntent.startNewToken;
   const legacyRecId = hostId(node.params?.recovery_record_id) || hostId(node.params?.recovery_id);
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
 
-  function updateIntent(patch) {
-    setIntent(canvasId, node.id, patch);
-    bump((n) => n + 1);
-  }
-
   async function toggleStartNew(v) {
     setMessage("");
-    if (!v) {
-      updateIntent({ startNewToken: "", armedParamsSig: "" });
+    clearIntent(canvasId, node.id);
+    if (!v) return;
+    const request = {};
+    setIntent(canvasId, node.id, { arming: request, defaults, armedParamsSig: paramsSig });
+    if (getIntent(canvasId, node.id).arming !== request) {
+      setMessage("Cannot identify this card. Reopen the card before starting a new run.");
       return;
     }
-    setArming(true);
     try {
-      const result = await runTaskListJob({ card_kind: kind, issue_start_new: true }, canvasId, node.id);
-      const token = typeof result?.start_new_token === "string" ? result.start_new_token.trim() : "";
+      const result = await runTaskListJob({ ...cardIdentity(canvasId, node.id), card_kind: kind, issue_start_new: true });
+      const token = hostId(result?.start_new_token);
       if (!token) throw new Error("Could not issue a one-time new-run authorization.");
-      if (!mountedRef.current) return;
-      updateIntent({
-        startNewToken: token,
-        armedParamsSig: paramsSig,
-        recoveryId: "",
-        allowNextStep: false,
-        nextStepRecordId: "",
-        nextStepToken: "",
-      });
+      if (getIntent(canvasId, node.id).arming !== request) return;
+      setIntent(canvasId, node.id, { startNewToken: token, arming: null });
     } catch (error) {
-      if (!mountedRef.current) return;
-      updateIntent({ startNewToken: "", armedParamsSig: "" });
+      if (getIntent(canvasId, node.id).arming !== request) return;
+      clearIntent(canvasId, node.id);
       setMessage(`Could not arm Start new once: ${error?.message ?? error}`);
-    } finally {
-      if (mountedRef.current) setArming(false);
     }
   }
 
   return h("div", { style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 6, borderTop: "1px solid var(--color-border, #333)" } },
     note(autoResume
       ? "Interrupted runs on this card resume automatically when rerun with the same settings. " +
-        "To manually recover another unfinished task or approve a second paid step, open Meshy Recover Task."
+        "After Stop, refresh Meshy Recover Task. If the task is missing, check recent results and your workspace before paying again."
       : "To recover an unfinished task without paying again, open Meshy Recover Task."),
     legacyRecId && note(
       `This card still contains a legacy saved recovery task ID (${legacyRecId}). ` +
@@ -302,9 +334,9 @@ function NewRunSection({ kind, node, canvasId, paramsSig = "", autoResume = fals
         if (hostId(node.params?.recovery_id)) setParam("recovery_id", "");
       },
     }, "Clear legacy recovery field")),
-    row("Start new once (this run only)", "start_new", h(CheckboxParamInput, {
+    row("Start new once", "start_new", h(CheckboxParamInput, {
       checked: startNewArmed,
-      disabled: arming,
+      disabled: !!rawIntent.arming,
       ariaLabel: "Start new once (this run only)",
       onChange: toggleStartNew,
     })),
@@ -402,7 +434,7 @@ function TextEditor({ node, canvasId }) {
     preview > 0 && note(p.should_texture
       ? `Meshy makes an untextured preview (${preview} credits), then textures it (${textureCredits()} credits).`
       : `Makes Meshy's untextured preview for ${preview} credits.`),
-    h(NewRunSection, { kind: "text", node, canvasId, paramsSig: paramsSignature(p), autoResume: true, setParam }));
+    h(NewRunSection, { kind: "text", node, canvasId, defaults: TEXT_DEFAULTS, autoResume: true, setParam }));
 }
 
 registerNodeKind({
@@ -422,23 +454,36 @@ registerNodeKind({
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Text to 3D once, outside the live loop.");
       assertNoLegacyRecoveryParams(node.params);
-      const intent = consumeIntent(canvasId, node?.id, paramsSignature({ ...TEXT_DEFAULTS, ...node.params }));
+      const intent = consumeIntent(canvasId, node?.id, paramsSignature(TEXT_DEFAULTS, node.params));
       const wired = typeof inputs?.prompt === "string" ? inputs.prompt.trim() : "";
       const prompt = wired || String(node.params?.prompt ?? "").trim();
       if (!prompt) throw new Error("Write a prompt for Meshy in the card's settings.");
-      const baseParams = stripTransientParams(textParamsFor({ ...TEXT_DEFAULTS, ...node.params, prompt }));
+      const baseParams = textParamsFor({ ...cardParams(TEXT_DEFAULTS, node.params), prompt });
       const result = await runWorkerJob("meshy-canvas-text",
         {
           params: {
             ...baseParams,
             _meshy_start_new_token: intent.startNewToken,
-            _meshy_canvas_id: hostId(canvasId),
-            _meshy_node_id: hostId(node?.id),
+            ...cardIdentity(canvasId, node?.id),
           },
         },
         { signal, onProgress, canvasId, nodeId: node.id, requireReviewedModels });
-      if (!result.mesh) throw new Error("Meshy returned no model.");
-      return { outputFilePaths: { "output.glb": result.mesh } };
+      const { mesh, record, receipt } = result ?? {};
+      if (typeof mesh !== "string" || !/\.glb$/i.test(mesh) || !hostId(record)
+          || typeof receipt !== "string" || !/^mesh:[a-f0-9]{64}$/.test(receipt)) {
+        throw new Error("No confirmed Meshy model. Check Meshy Recover Task and your workspace before starting another paid run.");
+      }
+      if (signal?.aborted) throw new Error("Meshy stopped before delivery.");
+      const ack = await runTaskListJob({ delivered_id: record, delivery_receipt: receipt }, signal)
+        .catch((error) => {
+          if (signal?.aborted) throw error;
+          return null;
+        });
+      if (ack?.delivered !== true) {
+        throw new Error("Could not confirm model delivery. Check unfinished tasks and recent results in Meshy Recover Task. " +
+          "Running the generation card again may cost credits.");
+      }
+      return { outputFilePaths: { "output.glb": mesh } };
     },
   },
 });
@@ -483,7 +528,7 @@ function MultiViewEditor({ node, canvasId }) {
     row("Pose", "pose_mode", h(CustomSelect, { value: p.pose_mode, options: POSES, onChange: (v) => setParam("pose_mode", v) })),
     MODEL_CREDITS[p.ai_model] && note(
       `Costs ${MODEL_CREDITS[p.ai_model] + (p.should_texture ? textureCredits() : 0)} credits.`),
-    h(NewRunSection, { kind: "multiview", node, canvasId, paramsSig: paramsSignature(p), setParam }));
+    h(NewRunSection, { kind: "multiview", node, canvasId, defaults: MULTI_DEFAULTS, setParam }));
 }
 
 registerNodeKind({
@@ -504,7 +549,7 @@ registerNodeKind({
     async run({ node, inputs, signal, onProgress, canvasId, requireReviewedModels, live }) {
       if (live) throw new Error("Run Meshy Multi-View to 3D once, outside the live loop.");
       assertNoLegacyRecoveryParams(node.params);
-      const intent = consumeIntent(canvasId, node?.id, paramsSignature({ ...MULTI_DEFAULTS, ...node.params }));
+      const intent = consumeIntent(canvasId, node?.id, paramsSignature(MULTI_DEFAULTS, node.params));
       const made = [];
       const views = {};
       VIEW_PINS.forEach(([name], i) => {
@@ -515,7 +560,8 @@ registerNodeKind({
         throw new Error("Wire two to four views of the same object into Meshy Multi-View to 3D, front first.");
       }
       const params = {
-        ...stripTransientParams({ ...MULTI_DEFAULTS, ...node.params }),
+        ...cardParams(MULTI_DEFAULTS, node.params),
+        ...cardIdentity(canvasId, node?.id),
         _meshy_start_new_token: intent.startNewToken,
       };
       return runMeshJob("meshy-canvas-multiview", { inputs: views, params },
@@ -546,7 +592,7 @@ function RemeshEditor({ node, canvasId }) {
       value: p.target_polycount, min: 100, max: 300000, step: 1000, integer: true, ariaLabel: "Face count",
       onCommit: (v) => setParam("target_polycount", v),
     })),
-    h(NewRunSection, { kind: "remesh", node, canvasId, paramsSig: paramsSignature(p), setParam }));
+    h(NewRunSection, { kind: "remesh", node, canvasId, defaults: REMESH_DEFAULTS, setParam }));
 }
 
 function RetextureEditor({ node, canvasId }) {
@@ -569,7 +615,7 @@ function RetextureEditor({ node, canvasId }) {
     !n1 && h(ParamRow, { label: "Resolution", paramKey: "texture_resolution" },
       h(CustomSelect, { value: p.texture_resolution, options: RESOLUTIONS, onChange: (v) => setParam("texture_resolution", v) })),
     note(`Costs ${textureCredits(n1 ? "2k" : p.texture_resolution)} credits.`),
-    h(NewRunSection, { kind: "retexture", node, canvasId, paramsSig: paramsSignature(p), setParam }));
+    h(NewRunSection, { kind: "retexture", node, canvasId, defaults: RETEXTURE_DEFAULTS, setParam }));
 }
 
 // --- Animate -----------------------------------------------------------------------------------------------------------
@@ -602,7 +648,7 @@ function AnimateEditor({ node, canvasId }) {
     setLibrary({ busy: true, message: "Searching Meshy's animation library…", actions: [] });
     try {
       const result = await runWorkerJob("meshy-canvas-animations", { params: { search: search.trim() } },
-        { canvasId, nodeId: node.id });
+        { signal: loadSignal });
       const actions = Array.isArray(result.actions) ? result.actions : [];
       setLibrary({ busy: false, message: actions.length ? "" : "No action matches that search.", actions });
     } catch (error) {
@@ -651,7 +697,7 @@ function AnimateEditor({ node, canvasId }) {
     })),
     motion && row("Mode", "mode", h(CustomSelect, { value: p.mode, options: ANIMATE_MODES, onChange: (v) => setParam("mode", v) })),
     motion && note(`Making the motion costs ${p.mode === "swift" ? 3 : 10} credits, and playing it on the character 3 more.`),
-    h(NewRunSection, { kind: "animate", node, canvasId, paramsSig: paramsSignature(p), setParam }));
+    h(NewRunSection, { kind: "animate", node, canvasId, defaults: ANIMATE_DEFAULTS, setParam }));
 }
 
 const POST = [
@@ -690,14 +736,15 @@ for (const card of POST) {
       async run(run) {
         if (run.live) throw new Error(`Run ${card.label} once, outside the live loop.`);
         assertNoLegacyRecoveryParams(run.node?.params);
-        const intent = consumeIntent(run.canvasId, run.node?.id, paramsSignature({ ...card.defaults, ...run.node.params }));
+        const intent = consumeIntent(run.canvasId, run.node?.id, paramsSignature(card.defaults, run.node.params));
         const made = [];
         const mesh = workerInput(run.inputs?.mesh, made);
         if (!mesh) throw new Error(`Wire a mesh into ${card.label}.`);
         const image = workerInput(run.inputs?.image, made);
         const inputs = image ? { mesh, image } : { mesh };
         const params = {
-          ...stripTransientParams({ ...card.defaults, ...run.node.params }),
+          ...cardParams(card.defaults, run.node.params),
+          ...cardIdentity(run.canvasId, run.node?.id),
           _meshy_start_new_token: intent.startNewToken,
         };
         return runMeshJob(card.schema, { inputs, params }, run, made);
@@ -709,23 +756,27 @@ for (const card of POST) {
 // --- Manual Task Recovery ------------------------------------------------------------------------------------------
 function RecoverEditor({ node, canvasId }) {
   const { readOnly } = useParamHelpers(canvasId, node.id, node.pins);
-  const [runs, setRuns] = useState({ recent: false, busy: false, message: "", items: [] });
+  const intent = useCardIntent(canvasId, node.id);
+  const key = intentKey(canvasId, node.id);
+  const [view, setView] = useState(null);
+  const runs = view?.key === key ? view : intent.view ?? { recent: false, busy: false, message: "", items: [] };
+  const setRuns = (value) => setView({ ...value, key });
   const [requests] = useState(() => ({ current: 0 }));
-  const [, bump] = useState(0);
-  useEffect(() => () => {
-    requests.current++;
-    clearIntent(canvasId, node.id);
-  }, [canvasId, node.id]);
+  useEffect(() => () => { requests.current++; }, [canvasId, node.id]);
   const generation = requests.current;
-  const intent = getIntent(canvasId, node.id);
   const selectedId = intent.recoveryId;
   const selected = runs.items.find((item) => item.id === selectedId);
   const row = (label, key, control) => h(ParamRow, { label, paramKey: key }, control);
 
   function updateIntent(patch) {
     if (runs.busy || requests.current !== generation) return;
-    setIntent(canvasId, node.id, patch);
-    bump((n) => n + 1);
+    const id = patch.recoveryId ?? selectedId;
+    const item = runs.items.find((row) => row.id === id);
+    if (!item) {
+      clearIntent(canvasId, node.id);
+      return;
+    }
+    setIntent(canvasId, node.id, { ...patch, view: { ...runs, items: [item] } });
   }
 
   async function refresh(recent) {
@@ -734,7 +785,7 @@ function RecoverEditor({ node, canvasId }) {
     clearIntent(canvasId, node.id);
     setRuns({ recent, busy: true, message: "", items: [] });
     try {
-      const result = await runTaskListJob({ card_kind: recent ? "recent" : "all" }, canvasId, node.id);
+      const result = await runTaskListJob({ card_kind: recent ? "recent" : "all" });
       if (requests.current !== request) return;
       if (!Array.isArray(result?.runs) || recent !== (result.recent === true)
           || (recent && result.runs.some((item) => !/^recent:[a-f0-9]{64}:[a-f0-9]{64}$/.test(item?.id)))) {
@@ -764,7 +815,7 @@ function RecoverEditor({ node, canvasId }) {
     row(runs.recent ? "Recent results" : "Unfinished tasks", "refresh", h("button", {
       type: "button", style: buttonStyle, disabled: runs.busy, onClick: () => refresh(runs.recent),
     }, runs.busy ? "Loading…" : runs.recent ? "Refresh recent results" : "Refresh unfinished tasks")),
-    row("Recent results", "recent_results", h("button", {
+    row("View", "recent_results", h("button", {
       type: "button", style: buttonStyle, disabled: runs.busy, "aria-expanded": runs.recent,
       onClick: () => refresh(!runs.recent),
     }, runs.recent ? "Back to unfinished tasks" : "Show recent results")),
@@ -793,12 +844,13 @@ function RecoverEditor({ node, canvasId }) {
     selected?.result_unknown && note(
       "Meshy has not confirmed whether this request started. Check https://www.meshy.ai/workspace first; " +
       "nothing will be resent automatically."),
+    !runs.recent && selected?.awaiting_next_step && note("The next step costs credits. Approval is for one run only."),
     !runs.recent && selected?.awaiting_next_step && row(
-      "Approve next paid step (this run only)", "allow_next_paid_step", h(CheckboxParamInput, {
+      "Approve next paid step", "allow_next_paid_step", h(CheckboxParamInput, {
         checked: !!(intent.allowNextStep && intent.nextStepRecordId === selectedId && intent.nextStepToken),
         ariaLabel: "Approve next paid step (this run only)",
         onChange: (v) => updateIntent(v
-          ? { allowNextStep: true, nextStepRecordId: selectedId, nextStepToken: oneShotNonce() }
+          ? { allowNextStep: true, approvedAt: Date.now(), nextStepRecordId: selectedId, nextStepToken: oneShotNonce() }
           : { allowNextStep: false, nextStepRecordId: "", nextStepToken: "" }),
       })));
 }
@@ -838,7 +890,7 @@ registerNodeKind({
       if (signal?.aborted) throw new Error("Meshy recovery stopped before delivery.");
       const ack = await runTaskListJob({
         delivered_id: intent.recoveryId, delivery_receipt: receipt,
-      }, canvasId, node.id, signal);
+      }, signal);
       if (ack?.delivered !== true) throw new Error("Could not confirm Meshy recovery. Retry the selected task.");
       if (!recent) clearRecoveredIntent(canvasId, node?.id, intent.recoveryId);
       return out;

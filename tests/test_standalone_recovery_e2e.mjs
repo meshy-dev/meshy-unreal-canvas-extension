@@ -247,7 +247,9 @@ globalThis.__OPT_A_REACT__ = {
   },
 };
 
+const mockHosts = new Map();
 globalThis.__OPT_A_MERLIN__ = (realmId) => {
+  const mock = mockHosts.get(realmId);
   const loadController = new AbortController();
   const registeredKinds = new Map();
   realms.set(realmId, { registeredKinds, loadController });
@@ -255,7 +257,8 @@ globalThis.__OPT_A_MERLIN__ = (realmId) => {
     registerNodeKind(def) { registeredKinds.set(def.kind, def); },
     baseNode(kind, label, position, pins, params) { return { id: `node-${Math.random()}`, kind, label, position, pins, params }; },
     pin(name, type, dir, opts = {}) { return { name, type, dir, ...opts }; },
-    runWorkerJob(schema, body) { return Promise.resolve(callPythonWorker(schema, body)); },
+    useCanvasStore: mock?.store,
+    runWorkerJob: mock?.worker ?? (async (schema, body) => callPythonWorker(schema, body)),
     loadSignal: loadController.signal,
     ParamRow({ label, paramKey, children }) { return { type: "ParamRow", props: { label, paramKey }, children }; },
     CustomSelect(props) { return { type: "CustomSelect", props, children: [] }; },
@@ -311,6 +314,7 @@ registerHooks({
           export const pin = api.pin;
           export const runWorkerJob = api.runWorkerJob;
           export const loadSignal = api.loadSignal;
+          export const useCanvasStore = api.useCanvasStore;
           export const ParamRow = api.ParamRow;
           export const CustomSelect = api.CustomSelect;
           export const CheckboxParamInput = api.CheckboxParamInput;
@@ -343,6 +347,199 @@ await import(`${distUrl}?realm=runner`);
 
 const uiKinds = realms.get("ui").registeredKinds;
 const runnerKinds = realms.get("runner").registeredKinds;
+
+// Model the store separately from an Inspector mount. A Run can replace the Inspector
+// while the same card is live. Closing the tab, deleting the node or unloading the
+// plugin ends that lifetime, even if the host reuses both IDs.
+async function exerciseCanvasRecovery() {
+  let state;
+  const listeners = new Set();
+  const store = {
+    getState: () => state,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  const publish = (canvasId, nodes) => {
+    const previous = state;
+    state = { activeCanvasId: canvasId, canvases: canvasId ? { [canvasId]: { nodes } } : {} };
+    for (const fn of listeners) fn(state, previous);
+  };
+  let attached, loseModel = false, loseAck = false;
+  const dispatch = [];
+  // For a marked card the host consumes pending results in order, even if the first
+  // result belongs to a different service. No match/exhaustion never falls through.
+  async function worker(schema, body, opts = {}) {
+    const event = { schema, canvas: opts.canvasId, node: opts.nodeId };
+    dispatch.push(event);
+    if (attached?.node === opts.nodeId && opts.nodeId) {
+      event.attach = true;
+      const result = attached.queue.shift();
+      if (!result) throw new Error("GenerationRecoveryUnavailableError");
+      return result;
+    }
+    if (loseAck === "request" && body.params?.delivery_receipt) throw new Error("Receipt lost");
+    const result = callPythonWorker(schema, body);
+    if (loseAck === "reply" && body.params?.delivery_receipt) throw new Error("Receipt reply lost");
+    if (schema === "meshy-canvas-text" && loseModel) {
+      event.lost = result;
+      throw new Error("Canvas lost the worker reply");
+    }
+    return result;
+  }
+  let session = 0;
+  const load = async () => {
+    const name = "canvas" + ++session;
+    mockHosts.set(name, { store, worker });
+    await import(distUrl + "?realm=" + name);
+    return realms.get(name).registeredKinds;
+  };
+  let kinds = await load();
+  const card = (name, id) => {
+    const node = kinds.get("meshyCanvas." + name).factory();
+    node.id = id;
+    if (name === "text") Object.assign(node.params, { prompt: id, should_texture: false });
+    return node;
+  };
+  const text = card("text", "replay");
+  const recover = card("recover", "retrieve");
+  const copy = card("recover", "copy");
+  const canvasId = "top";
+  const props = (node) => ({ node, canvasId, inputs: {}, forceRerun: true });
+  const run = (node) => kinds.get(node.kind).adapter.run(props(node));
+  const mount = (node) => {
+    const view = createMount(kinds.get(node.kind).editor);
+    const field = (key) => findRowControl(view.render(props(node)), key);
+    return { field, close: () => view.unmount() };
+  };
+  const refresh = async (view) => {
+    await view.field("refresh").props.onClick();
+    return view.field("recovery_record_id").props;
+  };
+  const signedIn = activeAccount;
+  const site = activeSite;
+  activeAccount = "acct-replay";
+  const nodes = [text, recover, copy];
+  publish(canvasId, nodes);
+  let before = getCreates();
+  for (const name of ["top", "graph"]) {
+    const node = card("text", name);
+    nodes.push(node);
+    publish(canvasId, nodes);
+    const editor = mount(node);
+    const arming = editor.field("start_new").props.onChange(true);
+    node.params = { ...node.params, _pendingExecutions: [{ executionId: "old" }] };
+    publish(canvasId, nodes);
+    await arming;
+    assert.equal(editor.field("start_new").props.checked, true, "host metadata disarmed the card");
+    editor.close();
+    const again = mount(node);
+    assert.equal(again.field("start_new").props.checked, true);
+    if (name === "top") activeAccount = "acct-b";
+    else activeSite = "https://other.invalid/mcp";
+    await assert.rejects(run(node), /not valid|account|site/);
+    activeSite = site;
+    activeAccount = "acct-replay";
+    assert.equal(again.field("start_new").props.checked, false);
+    again.close();
+  }
+  assert.equal(getCreates(), before);
+  const editor = mount(text);
+  const pending = editor.field("start_new").props.onChange(true);
+  await assert.rejects(run(text), /still being prepared/);
+  await pending;
+  assert.equal(editor.field("start_new").props.checked, false);
+  await editor.field("start_new").props.onChange(true);
+  editor.close();
+  publish(null, []);
+  publish(canvasId, nodes);
+  const reopened = mount(text);
+  assert.equal(reopened.field("start_new").props.checked, false);
+  reopened.close();
+  let view = mount(recover);
+  assert.equal((await refresh(view)).options.length, 1);
+  assert.equal(getCreates(), before);
+  stopOnTool = "get_task";
+  await assert.rejects(run(text), /Cancelled/);
+  stopOnTool = "";
+  assert.equal(getCreates(), ++before);
+  const choices = await refresh(view);
+  choices.onChange(choices.options[1].value);
+  view.close();
+  view = mount(recover);
+  assert.equal(view.field("recovery_record_id").props.value, choices.options[1].value);
+  await assert.rejects(run(copy), /select an unfinished/);
+  await assert.rejects(kinds.get(recover.kind).adapter.run({ ...props(recover), canvasId: "other" }), /select an unfinished/);
+  view.close();
+  assert.ok((await run(recover)).outputValues.text);
+  await assert.rejects(run(recover), /select an unfinished/);
+  assert.equal(getCreates(), before);
+  view = mount(recover);
+  await view.field("recent_results").props.onClick();
+  const recent = view.field("recovery_record_id").props;
+  recent.onChange(recent.options[1].value);
+  view.close();
+  publish(canvasId, [text]);
+  publish(canvasId, nodes);
+  await assert.rejects(run(recover), /select an unfinished/);
+  const helpers = dispatch.filter(d => d.schema === "meshy-canvas-runs");
+  assert.ok(helpers.length && helpers.every(d => !d.node), "helpers registered as generations");
+  assert.ok(dispatch.filter(d => d.schema !== "meshy-canvas-runs").every(d => d.node && d.canvas === canvasId));
+
+  // Lost output, cold plugin with the same disk state, old helper ahead of the paid
+  // result, and then a user retry. Only the original job should have made a task.
+  loseModel = true;
+  await assert.rejects(run(text), /lost the worker reply/);
+  loseModel = false;
+  const saved = dispatch.at(-1).lost;
+  assert.equal(getCreates(), ++before);
+  kinds = await load();
+  text.params._pendingExecutions = [{ executionId: "helper" }, { executionId: "model" }];
+  attached = { node: text.id, queue: [{ payload: "{}" }, saved] };
+  await assert.rejects(run(text), /no model|Recover Task/);
+  assert.equal(attached.queue.length, 1);
+  attached.queue.length = 0; // host drops the unclaimed result
+  await assert.rejects(run(text), /GenerationRecoveryUnavailable/);
+  assert.equal(getCreates(), before);
+  attached = undefined;
+  delete text.params._pendingExecutions;
+  loseAck = "request";
+  await assert.rejects(run(text), /Receipt lost|confirm.*delivery/);
+  loseAck = false;
+  assert.equal(getCreates(), before);
+  assert.ok((await run(text)).outputFilePaths["output.glb"]);
+  assert.equal(getCreates(), before);
+  assert.ok((await run(text)).outputFilePaths["output.glb"]);
+  assert.equal(getCreates(), ++before, "a delivered card can run again");
+
+  // Canvas can fail to import an acknowledged file, or the acknowledgement's
+  // response can be lost. In either case retrieve it through Recent results.
+  async function redownloadLatest() {
+    const recentView = mount(recover);
+    await recentView.field("recent_results").props.onClick();
+    const options = recentView.field("recovery_record_id").props;
+    options.onChange(options.options[1].value);
+    recentView.close();
+    const out = await run(recover);
+    assert.ok(fs.existsSync(out.outputFilePaths["output.glb"]));
+    assert.equal(getCreates(), before);
+  }
+  await redownloadLatest();
+  loseAck = "reply";
+  await assert.rejects(run(text), /recent results/);
+  loseAck = false;
+  assert.equal(getCreates(), ++before);
+  await redownloadLatest();
+  loseModel = true;
+  await assert.rejects(run(text), /lost the worker reply/);
+  loseModel = false;
+  attached = { node: text.id, queue: [dispatch.at(-1).lost] };
+  assert.equal(getCreates(), ++before);
+  assert.ok((await run(text)).outputFilePaths["output.glb"]);
+  assert.equal(getCreates(), before);
+  attached = undefined;
+  assert.ok(dispatch.filter(d => d.schema === "meshy-canvas-runs").every(d => !d.node));
+  activeAccount = signedIn;
+  console.log("Canvas recovery: helper isolation, remount, owner, FIFO, cold retry and receipt checks passed");
+}
 
 const counters = {
   normal_new_creates: 0,
@@ -591,8 +788,8 @@ try {
   const reopened = createMount(recoverDef.editor);
   await assert.rejects(recentRun, /select an unfinished/);
   const afterReopen = await openRecent(reopened);
-  assert.deepEqual([afterRefresh.length, afterReopen.length], [8, 8],
-    "All eight delivered tasks must be selectable after refresh and remount");
+  assert.deepEqual([afterRefresh.length, afterReopen.length], [9, 9],
+    "All eight recovered tasks plus the original Text model must be selectable after refresh and remount");
   assert.deepEqual(afterRefresh, afterReopen);
   const menu = (key) => findRowControl(reopened.render(recoveryProps), key);
   for (const opt of afterReopen) {
@@ -711,7 +908,20 @@ try {
   counters.failed_selection_creates += getCreates() - before;
   activeAccount = "acct-a";
 
-  // 6e) Unmount before Run (simulates close/reopen OR Inspector unmount prior to Run) -> 0 creates!
+  // An approval left in an open editor also expires. Expiry cannot authorize a later step.
+  rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
+  findRowControl(rTree, "allow_next_paid_step").props.onChange(true);
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 16 * 60 * 1000;
+    before = getCreates();
+    await assert.rejects(() => recoverDef.adapter.run({ node: recNode, canvasId: "c-recover" }), /expired/);
+    assert.equal(getCreates(), before);
+  } finally {
+    Date.now = now;
+  }
+
+  // 6e) Without a live store, an unmount cannot be distinguished from closing the canvas.
   rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
   findRowControl(rTree, "recovery_record_id").props.onChange(g2RecId);
   rTree = recMount.render({ node: recNode, canvasId: "c-recover" });
@@ -798,6 +1008,7 @@ try {
   assert.equal(counters.failed_selection_creates, 0, "Failed selection creates MUST be 0");
   assert.equal(counters.explicit_approved_next_step_creates, 2, "Expected 2 explicit next-step creates (animate + text)");
   assert.equal(counters.explicit_start_new_creates, 1, "Expected 1 explicit start-new create");
+  await exerciseCanvasRecovery();
   console.log(JSON.stringify({ ok: true, counters, recovered_kinds: recoveredKinds }));
 } finally {
   for (const r of realms.values()) r.loadController.abort();

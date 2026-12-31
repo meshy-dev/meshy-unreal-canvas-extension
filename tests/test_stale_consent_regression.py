@@ -279,6 +279,25 @@ class StaleConsentRegressionTests(unittest.TestCase):
         self.assertEqual(len(ok_results), 1)
         self.assertEqual(server.create_count(), 2)
 
+    def test_start_new_is_bound_to_this_canvas_and_card_and_expires(self):
+        server = Server()
+        ids = {"_meshy_canvas_id": "c-1", "_meshy_node_id": "n-1"}
+        request = {"card_kind": "text", "issue_start_new": True}
+        with self.assertRaisesRegex(ValueError, "card"):
+            self.run_job("runs", request, server)
+        issued, _ = self.run_job("runs", {**ids, **request}, server)
+        fields = {"prompt": "castle", "should_texture": False, **ids,
+                  "start_new_token": json.loads(issued["payload"])["start_new_token"]}
+        for key in ids:
+            for value in ("", "other"):
+                with self.assertRaisesRegex(ValueError, "card"):
+                    self.run_job("text", {**fields, key: value}, server)
+        later = meshy_runs.time.time() + meshy_runs.CONFIRM_TTL_SECONDS + 1
+        with mock.patch.object(meshy_runs.time, "time", return_value=later):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.run_job("text", fields, server)
+        self.assertEqual(server.create_count(), 0)
+
     def test_custom_start_new_token_is_single_use_and_blocks_replay_after_unknown_or_stop(self):
         server = Server()
         ids = {"_meshy_canvas_id": "c-1", "_meshy_node_id": "n-1"}
@@ -288,8 +307,8 @@ class StaleConsentRegressionTests(unittest.TestCase):
             self.run_job("text", {**fields, "start_new_token": "once-fabricated-1"}, server)
         self.assertEqual(server.create_count(), 0)
 
-        # Issue an account-and-kind-bound one-shot token locally via runs().
-        issued, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True}, server)
+        # Issue a card-bound one-shot token locally via runs().
+        issued, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True, **ids}, server)
         tok = json.loads(issued["payload"]).get("start_new_token", "")
         self.assertTrue(tok.startswith("once-"))
 

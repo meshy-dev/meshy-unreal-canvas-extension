@@ -138,7 +138,9 @@
       "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
-      "mesh": "glb_path"
+      "mesh": "glb_path",
+      "record": "record_id",
+      "receipt": "receipt"
     }
   }
 }

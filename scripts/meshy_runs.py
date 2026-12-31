@@ -548,8 +548,8 @@ def consume_confirm_new(bucket: Path, code: str, *, account_digest: str, site: s
         _atomic_write(path, data)
 
 
-def issue_start_new_token(account: str, site: str, *, kind: str) -> str:
-    """Issue a short-lived, single-use Start new once token bound to (account, site, kind)."""
+def issue_start_new_token(account: str, site: str, *, kind: str, target: str) -> str:
+    """Issue a short-lived, single-use Start new once token bound to the account, site, canvas and card."""
     if kind not in KIND_LABELS:
         raise ValueError(f"Unsupported Meshy card type for new-run confirmation: {kind}")
     bucket = account_bucket(account, site)
@@ -567,6 +567,7 @@ def issue_start_new_token(account: str, site: str, *, kind: str) -> str:
             token = f"once-{secrets.token_hex(8)}"
         pruned[token] = {
             "type": "start_new",
+            "target": target,
             "account_hash": acct_digest,
             "site": site,
             "kind": kind,
@@ -580,8 +581,9 @@ def issue_start_new_token(account: str, site: str, *, kind: str) -> str:
     return token
 
 
-def consume_start_new_token(bucket: Path, token: str, *, account_digest: str, site: str, kind: str) -> None:
-    """Atomically validate and consume a worker-issued Start new once token bound to (account, site, kind)."""
+def consume_start_new_token(bucket: Path, token: str, *, account_digest: str, site: str, kind: str,
+                            target: str | None) -> None:
+    """Atomically validate and consume a worker-issued Start new once token bound to the account, site, canvas and card."""
     clean = token.strip() if isinstance(token, str) else ""
     if not START_NEW_TOKEN_RE.fullmatch(clean):
         raise ValueError(
@@ -609,9 +611,9 @@ def consume_start_new_token(bucket: Path, token: str, *, account_digest: str, si
                 "check Start new once again if you want to start a new paid run."
             )
         if (entry.get("account_hash") != account_digest or entry.get("site") != site
-                or entry.get("kind") != kind):
+                or entry.get("kind") != kind or not target or entry.get("target") != target):
             raise ValueError(
-                "That one-time new-run authorization does not match the current Meshy account or card type. "
+                "That one-time new-run authorization does not match the current Meshy account, site or card. "
                 "Nothing new was started or charged."
             )
         entry["consumed"] = True
@@ -889,6 +891,7 @@ def prepare_run(
     summary: dict,
     confirm_new: str = "",
     start_new_token: str = "",
+    start_new_target: str | None = None,
     pause=time.sleep,
 ):
     """Prepare a run record for a card execution.
@@ -915,7 +918,8 @@ def prepare_run(
         consume_confirm_new(bucket, clean_confirm, account_digest=acct_digest, site=site, kind=kind, ih=ih)
         explicit_new = True
     elif clean_token:
-        consume_start_new_token(bucket, clean_token, account_digest=acct_digest, site=site, kind=kind)
+        consume_start_new_token(bucket, clean_token, account_digest=acct_digest, site=site, kind=kind,
+                                target=start_new_target)
         explicit_new = True
 
     # Reserve the card before scanning. A second dispatch must not also see an empty bucket

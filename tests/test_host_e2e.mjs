@@ -261,6 +261,7 @@ registerHooks({
         format: "module",
         source: `
           export const loadSignal = globalThis.__MESHY_TEST_API__.loadSignal;
+          export const useCanvasStore = undefined;
           export const registerNodeKind = (def) => globalThis.__MESHY_TEST_API__.registerNodeKind(def);
           export const baseNode = (kind, label, position, pins, params) => ({ id: "node-1", kind, label, position, pins, params });
           export const pin = (name, type, dir, extra = {}) => ({ name, type, dir, ...extra });

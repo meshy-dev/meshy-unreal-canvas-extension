@@ -286,7 +286,11 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
                         job = _Job({"out_dir": str(root / f"out-{run}"), **fields})
                         recorder = Recorder(texturable)
                         try:
-                            getattr(meshy_worker.Jobs(job, recorder, sleep=lambda s: None, opener=_opener), kind)()
+                            jobs = meshy_worker.Jobs(job, recorder, sleep=lambda s: None, opener=_opener)
+                            result = getattr(jobs, kind)()
+                            if kind == "text":
+                                receipt = _Job({"delivered_id": result["record_id"], "delivery_receipt": result["receipt"]})
+                                meshy_worker.Jobs(receipt, recorder).runs()
                         except ValueError:
                             refused += 1
                             continue

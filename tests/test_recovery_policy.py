@@ -268,9 +268,10 @@ class RecoveryPolicyCase(unittest.TestCase):
         clock = clock or Clock()
         jobs = meshy_worker.Jobs(job, server, sleep=clock.sleep, opener=self.opener, clock=clock)
         result = getattr(jobs, kind)()
-        if kind == "recover" and acknowledge:
-            self.assertTrue(Path(result["asset_path"]).is_file())
-            ack, _, _ = self.run_job("runs", {"delivered_id": fields["recovery_id"],
+        if kind in ("recover", "text") and acknowledge:
+            self.assertTrue(Path(result["glb_path" if kind == "text" else "asset_path"]).is_file())
+            record = result["record_id"] if kind == "text" else fields["recovery_id"]
+            ack, _, _ = self.run_job("runs", {"delivered_id": record,
                                               "delivery_receipt": result["receipt"]}, server)
             self.assertTrue(json.loads(ack["payload"])["delivered"])
         return result, job, server
@@ -298,6 +299,31 @@ class RecoveryPolicyCase(unittest.TestCase):
 
 class TextAutoResumeReplayTests(RecoveryPolicyCase):
     """Replay the six-step text sequence with verified canvas and node IDs."""
+
+    def test_text_waits_for_delivery_and_a_cold_retry_only_downloads(self):
+        server = CountingServer()
+        for textured in (False, True):
+            fields = {"prompt": "lantern", "should_texture": textured,
+                      "_meshy_canvas_id": "board", "_meshy_node_id": "node"}
+            before = server.create_count()
+            original, _, _ = self.run_job("text", fields, server, acknowledge=False)
+            paid = before + (2 if textured else 1)
+            self.assertEqual(server.create_count(), paid)
+            record = original["record_id"]
+            self.assertEqual(self.list_runs("text")[0]["id"], record)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.run_job("runs", {"delivered_id": record, "delivery_receipt": "invalid"}, server)
+            self.sign_in("acct-b")
+            with self.assertRaisesRegex(ValueError, "account|found"):
+                self.run_job("runs", {"delivered_id": record, "delivery_receipt": original["receipt"]}, server)
+            self.sign_in("acct-a")
+            retry, _, _ = self.run_job("text", fields, server)
+            self.assertEqual(retry["task_id"], original["task_id"])
+            self.assertEqual(server.create_count(), paid)
+            self.assertEqual(self.list_runs("text"), [])
+            later, _, _ = self.run_job("text", fields, server)
+            self.assertNotEqual(later["task_id"], original["task_id"])
+            self.assertEqual(server.create_count(), paid + (2 if textured else 1))
 
     def test_text_six_step_replay_and_zero_leak(self):
         server = CountingServer()
@@ -715,7 +741,7 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         fields = {"prompt": "marble statue", "should_texture": False, **ids}
         self.stop_on(server, "get_task", "text", fields)
         # Create a second unfinished record for the same card via worker-issued one-shot start_new_token.
-        issued, _, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True}, server)
+        issued, _, _ = self.run_job("runs", {"card_kind": "text", "issue_start_new": True, **ids}, server)
         token = json.loads(issued["payload"])["start_new_token"]
         self.stop_on(server, "get_task", "text", {**fields, "start_new_token": token})
         pending = self.list_runs("text")
