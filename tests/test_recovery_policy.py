@@ -839,13 +839,22 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         with self.assertRaisesRegex(RuntimeError, "workspace|cannot say|unknown"):
             self.run_job("text", fields, server, clock=clock)
         self.assertEqual(server.create_count(), 1)
-        # Record is kept (NOT dropped!), so retrying does NOT silently start a second paid task.
-        pending = self.list_runs("text")
-        self.assertEqual(len(pending), 1)
-        server.script = {}
-        with self.assertRaisesRegex(RuntimeError, "workspace|not confirmed|unknown"):
+        record, = self.list_runs("text")
+        self.assertEqual(record["state"], "status_unknown")
+        before = len(server.calls)
+        with self.assertRaisesRegex(RuntimeError, "cannot say"):
             self.run_job("text", fields, server)
+        self.assertEqual({name for name, _ in server.calls[before:]}, {"get_task"})
+        server.script = {"get_task": [{"task_id": "different", "status": "SUCCEEDED"}]}
+        with self.assertRaisesRegex(ValueError, "task ID changed"):
+            self.run_job("text", fields, server)
+        self.assertEqual(self.list_runs("text")[0]["id"], record["id"])
+        result, _, _ = self.run_job("text", fields, server)
+        self.assertEqual(result["task_id"], record["task_id"])
+        self.assertEqual({name for name, _ in server.calls[before:]}, {"get_task", "download_model"})
+        self.assertTrue(all(args["task_id"] == record["task_id"] for _, args in server.calls[before:]))
         self.assertEqual(server.create_count(), 1)
+        self.assertEqual(self.list_runs("text"), [])
 
     def archived_preview(self):
         server = CountingServer()
