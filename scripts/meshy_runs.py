@@ -57,7 +57,7 @@ TOOL_TO_KIND = {
 STATUS_LABELS = {
     "running": "In progress",
     "ready_to_download": "Ready to download",
-    "awaiting_next_step": "Step 1 ready (next paid step not started)",
+    "awaiting_next_step": "Step 1 ready (approval required for next paid step)",
     "result_unknown": "Unconfirmed (check workspace)",
 }
 
@@ -236,6 +236,7 @@ class Run:
         self.warned_at: float = 0.0
         self.steps: dict[str, dict] = {}
         self._expired_all = False
+        self.reservation: contextlib.ExitStack | None = None
         if not fresh:
             self._load()
         self.resumed = bool(self.steps)
@@ -351,6 +352,10 @@ class Run:
         if self.steps.get(tool) != request:
             self.steps[tool] = request
             self._write()
+            if self.reservation is not None:
+                # The task record and its own lock now protect subsequent clicks.
+                self.reservation.close()
+                self.reservation = None
 
     def set_state(self, state: str) -> None:
         if not self.archived and self.state != state:
@@ -365,6 +370,19 @@ class Run:
                 del self.steps[name]
             self._write()
 
+    def retry_second_step(self, task_id: str) -> bool:
+        """Only a terminal failure of a known second task can return us to step one."""
+        if self.archived or self.legacy or self.has_unconfirmed_step():
+            return False
+        for first, second in (("text_to_3d_preview", "text_to_3d_refine"), ("text_to_motion", "animate_model")):
+            if self.steps.get(first, {}).get("task_id") and self.steps.get(second, {}).get("task_id") == task_id:
+                del self.steps[second]  # On disk the keys are sorted, not necessarily in step order.
+                self.summary["retry_second"] = True
+                self.state = "awaiting_next_step"
+                self._write()
+                return True
+        return False
+
     def drop_task(self, task_id: str) -> None:
         for tool in [tool for tool, req in self.steps.items() if req.get("task_id") == task_id]:
             self.drop(tool)
@@ -378,6 +396,9 @@ class Run:
     def mark_delivered(self, bucket: Path, receipt: str) -> None:
         if not self.steps or self.has_unconfirmed_step() or receipt != self.delivery_receipt(bucket):
             raise ValueError("The saved task changed before delivery. Refresh Meshy Recover Task.")
+        # After a failed refine, retrieving the preview must not close the option to retry.
+        if self.summary.get("retry_second") and set(self.steps) == {"text_to_3d_preview"}:
+            return
         # An adapter return does not prove Canvas imported the file. Keep an explicit, download-only
         # retry under the same ID until normal expiry, outside *.json listing and auto-resume.
         if self.path.suffix == ".json":
@@ -606,12 +627,11 @@ def consume_one_shot_nonce(bucket: Path, token: str, *, scope: str) -> None:
     path = bucket / "consumed-nonces.json"
     key = f"{scope}:{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:32]}"
     with _short_lock(bucket / "consumed-nonces.lock"):
-        data = _read_json(path) or {}
+        data = _read_record(path, optional=True)
         now = time.time()
-        pruned = {
-            k: v for k, v in data.items()
-            if isinstance(v, (int, float)) and now - float(v) < NONCE_KEEP_SECONDS
-        }
+        if any(type(v) not in (float, int) or not 0 < v <= now for v in data.values()):
+            raise RuntimeError(READ_ERROR)
+        pruned = {k: v for k, v in data.items() if now - v < NONCE_KEEP_SECONDS}
         if key in pruned:
             raise ValueError(
                 "That one-time confirmation has already been used. Nothing new was started or charged: "
@@ -884,66 +904,8 @@ def prepare_run(
     clean_confirm = confirm_new.strip() if isinstance(confirm_new, str) else ""
     clean_token = start_new_token.strip() if isinstance(start_new_token, str) else ""
 
-    # 1. Uncertain account identity (signed in with opaque token, no confirmed subject).
-    if account is None and account_uncertain:
-        if clean_confirm or clean_token:
-            raise ValueError("Sign in to a confirmed Meshy account before confirming a new generation.")
-        bucket = uncertain_bucket(site)
-        _tidy_dir(bucket)
-        existing = [r for r in _bucket_runs(bucket) if r.kind == kind and r.input_hash == ih]
-        if existing:
-            raise RuntimeError(
-                "An unfinished Meshy task is saved under a sign-in whose account could not be confirmed. "
-                "The local record is kept so nothing is charged twice: sign in again with the original Meshy "
-                "account, then recover it in Meshy Recover Task."
-            )
-        run, handle = _create_fresh(
-            bucket,
-            account_digest=None,
-            site=site,
-            kind=kind,
-            card_key=None,  # Never auto-resume without a confirmed account.
-            ih=ih,
-            expected_steps=expected_steps,
-            repeatable=repeatable,
-            makes_model=makes_model,
-            summary=summary,
-        )
-        try:
-            yield run, bucket
-        finally:
-            if not run.steps:
-                run.forget()
-            _free_lock(handle)
-        return
-
-    if account is None:
-        if clean_confirm or clean_token:
-            raise ValueError("Sign in to a confirmed Meshy account before confirming a new generation.")
-        # Unauthenticated offline test fallback without a session: never auto-resume, isolate in uncertain bucket.
-        bucket = uncertain_bucket(site)
-        _tidy_dir(bucket)
-        run, handle = _create_fresh(
-            bucket,
-            account_digest=None,
-            site=site,
-            kind=kind,
-            card_key=None,
-            ih=ih,
-            expected_steps=expected_steps,
-            repeatable=repeatable,
-            makes_model=makes_model,
-            summary=summary,
-        )
-        try:
-            yield run, bucket
-        finally:
-            if not run.steps:
-                run.forget()
-            _free_lock(handle)
-        return
-
-    # 2. Confirmed account + site.
+    if not account or not site or account_uncertain:
+        raise RuntimeError("Sign in to a confirmed Meshy account before starting a generation.")
     bucket = account_bucket(account, site)
     _tidy_dir(bucket)
     acct_digest = account_hash(account, site)
@@ -956,6 +918,27 @@ def prepare_run(
         consume_start_new_token(bucket, clean_token, account_digest=acct_digest, site=site, kind=kind)
         explicit_new = True
 
+    # Reserve the card before scanning. A second dispatch must not also see an empty bucket
+    # while the first is still checking the balance or uploading its inputs.
+    with contextlib.ExitStack() as reservation:
+        claims = bucket / "claims"
+        claims.mkdir(exist_ok=True)
+        claim = _try_lock_file(claims / f"{card_key or ih}.lock")
+        if claim is None:
+            raise RuntimeError("A run for this card is already in progress. Wait for it to finish.")
+        reservation.callback(_free_lock, claim)
+        with _claim_run(bucket, account, acct_digest, site, kind, card_key, ih, settings, file_hashes,
+                        expected_steps, repeatable, makes_model, summary, explicit_new, pause) as run:
+            if run.resumed:
+                reservation.close()
+            else:
+                run.reservation = reservation
+            yield run, bucket
+
+
+@contextlib.contextmanager
+def _claim_run(bucket, account, acct_digest, site, kind, card_key, ih, settings, file_hashes,
+               expected_steps, repeatable, makes_model, summary, explicit_new, pause):
     if not explicit_new:
         legacy_ids = link_legacy_matches(account, site, kind, settings, file_hashes)
         if legacy_ids:
@@ -988,13 +971,14 @@ def prepare_run(
                 raise RuntimeError("A run for this card is already in progress. Wait for it to finish, or stop it first.")
             try:
                 reloaded = Run(target.path, legacy=False)
-                if reloaded.steps and not reloaded.is_expired():
-                    reloaded.resumed = True
-                    yield reloaded, bucket
-                    return
+                if (reloaded.legacy or reloaded.id != target.id or reloaded.account_hash != acct_digest
+                        or reloaded.site != site or reloaded.kind != kind or reloaded.card_key != card_key
+                        or reloaded.input_hash != ih or reloaded.is_expired()):
+                    raise RuntimeError("The saved task changed. Refresh Meshy Recover Task.")
+                yield reloaded
+                return
             finally:
                 _free_lock(handle)
-            # Previous run finished cleanly while we waited -> start a fresh run below.
 
         # Check for unidentified records (card_key is None) with the same inputs on this account.
         unidentified = [r for r in records if r.kind == kind and r.card_key is None and r.input_hash == ih]
@@ -1022,7 +1006,7 @@ def prepare_run(
         summary=summary,
     )
     try:
-        yield run, bucket
+        yield run
     finally:
         if not run.steps:
             run.forget()

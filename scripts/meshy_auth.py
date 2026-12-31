@@ -236,7 +236,7 @@ def _save(server: dict, client: dict | None, tokens: dict | None, previous: dict
         refresh = tokens.get("refresh_token") or (previous or {}).get("refresh_token")
         if refresh:
             session["refresh_token"] = refresh
-        user_id = tokens.get("user_id") or _jwt_subject(tokens.get("access_token")) or (previous or {}).get("user_id")
+        user_id = tokens.get("user_id") or _jwt_subject(tokens.get("access_token"))
         if isinstance(user_id, str) and user_id.strip():
             session["user_id"] = user_id.strip()
     meshy_store.save(session)
@@ -263,13 +263,25 @@ def account_site(session: dict | None = None, *, resource: str | None = None) ->
         return f"key:{digest}", site
     session = meshy_store.load() if session is None else session
     site = (resource or current_resource(session)).strip()
-    uid = session.get("user_id") or _jwt_subject(session.get("access_token"))
+    subject = _jwt_subject(session.get("access_token"))
+    uid = session.get("user_id") or subject
+    if not signed_in(session) or (subject and uid != subject):
+        return None, site
     if isinstance(uid, str) and uid.strip():
-        session_site = (session.get("resource") or site).strip()
-        if resource and session.get("resource") and session_site != site:
+        session_site = session.get("resource")
+        if not isinstance(session_site, str) or not site or session_site.strip() != site:
             return None, site
-        return f"user:{session_site}:{uid.strip()}", session_site
+        return f"user:{site}:{uid.strip()}", site
     return None, site
+
+
+def check_bearer(owner: tuple[str, str], resource: str, token: str) -> None:
+    """Check the actual outbound bearer against the same snapshot used for local ownership."""
+    key = os.environ.get("MESHY_API_KEY")
+    session = {} if key else meshy_store.load()
+    if (not token or token != (key or session.get("access_token"))
+            or account_site(session, resource=resource) != owner):
+        raise SignInRequired("Meshy account or site changed. Check your sign-in and select the task again.")
 
 
 def account_id(session: dict | None = None, *, resource: str | None = None) -> str | None:

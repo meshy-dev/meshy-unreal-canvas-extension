@@ -2,6 +2,13 @@
 
 ## [0.1.2] - 2026-12-25
 
+### Fixed
+
+- Paid runs stop if the account or site changes during sign-in or cannot be confirmed. A second click
+  while the first run is preparing its request cannot start a duplicate task.
+- A failed texture or animation step keeps the finished preview or motion available for recovery.
+  Retrying that step requires new approval. Unconfirmed requests are never replayed.
+
 ### Added
 
 - Meshy 7.5 in Meshy Image to 3D, Meshy Text to 3D and Meshy Multi-View to 3D, with 2K and 4K geometry

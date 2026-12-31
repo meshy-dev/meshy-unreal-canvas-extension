@@ -64,6 +64,8 @@ class Client:
         self.protocol = PROTOCOL_VERSION
         self._token = None
         self._initialized = False
+        self.bound_account: tuple[str, str] | None = None
+        self.before_create = None
 
     # --- transport ---
 
@@ -74,6 +76,13 @@ class Client:
         max_attempts = (MAX_RETRIES + 1) if allow_transport_retry else 1
         attempt = 0
         while attempt < max_attempts:
+            # A refresh or interactive sign-in can replace the bearer even during a create's 401 retry.
+            if self.bound_account is not None:
+                meshy_auth.check_bearer(self.bound_account, self.resource, self._token)
+            if self.before_create and message.get("method") == "tools/call":
+                name = message["params"]["name"]
+                if name in CREATE_TOOLS:
+                    self.before_create(name)
             headers = {
                 "Authorization": "Bearer " + self._token,
                 "Accept": "application/json, text/event-stream",

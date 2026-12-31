@@ -318,7 +318,7 @@ def fingerprint(path: Path) -> str:
 
 def _account_subdir(base: Path, account: str | None = None) -> Path:
     account = meshy_auth.account_id() if account is None else account
-    path = base / hashlib.sha256(account.encode()).hexdigest()[:16] if account else base
+    path = base / hashlib.sha256(account.encode()).hexdigest()[:16] if account else base / "uncertain"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -339,9 +339,8 @@ def task_for(mesh: Path, account: str | None = None) -> str | None:
     scoped = _assets_dir(account) / digest
     if scoped.is_file():
         return scoped.read_text(encoding="utf-8").strip()
-    # Read-only fallback for models saved by an earlier single-account release.
-    legacy = meshy_store.state_dir() / "assets" / digest
-    return legacy.read_text(encoding="utf-8").strip() if legacy.is_file() else None
+    # Earlier global entries have no verifiable owner.
+    return None
 
 
 def _retakes_record(key: str, account: str | None = None) -> Path:
@@ -353,9 +352,6 @@ def _retakes_record(key: str, account: str | None = None) -> Path:
 def retakes(key: str, account: str | None = None) -> int:
     """How many takes of a repeatable operation ended failed or canceled."""
     record = _retakes_record(key, account)
-    if not record.is_file():
-        legacy = meshy_store.state_dir() / "retakes" / hashlib.sha256(key.encode()).hexdigest()
-        record = legacy if legacy.is_file() else record
     try:
         return int(record.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
@@ -415,6 +411,7 @@ class Jobs:
         self.checked = True
         self.account_uncertain = False
         self.recovering = False
+        self.owner: tuple[str, str] | None = None
 
     def tick(self, message: str, frac: float = 0.0) -> None:
         # Canvas 0.21 forwards only worker stages that carry a fraction, so every stage carries one.
@@ -435,10 +432,23 @@ class Jobs:
         resource = getattr(self.client, "resource", None)
         resource = resource.strip() if isinstance(resource, str) and resource.strip() else None
         acct, site = meshy_auth.account_site(resource=resource)
-        if acct is None and interactive and isinstance(self.client, Client):
+        if acct is None and interactive and not meshy_auth.signed_in() and isinstance(self.client, Client):
             meshy_auth.access_token(self.tick, interactive=True)
             acct, site = meshy_auth.account_site(resource=resource)
         return acct, site, acct is None and meshy_auth.signed_in()
+
+    def _owner(self, *, interactive: bool = True) -> tuple[str, str]:
+        """Bind once, before looking up any input task. Never follow a different sign-in mid-job."""
+        acct, site, _ = self._account(interactive=interactive and self.owner is None)
+        if not acct or not site or (self.owner is not None and self.owner != (acct, site)):
+            raise meshy_auth.SignInRequired("Meshy account or site changed or could not be confirmed. "
+                                            "Check your sign-in before trying again.")
+        if self.owner is None:
+            self.owner = acct, site
+            if isinstance(self.client, Client):
+                self.client.bound_account = self.owner
+                self.client.before_create = self._before_create
+        return self.owner
 
     @contextlib.contextmanager
     def paid_run(
@@ -455,7 +465,7 @@ class Jobs:
     ):
         """The record of a run that spends credits, kept until the run ends with its result (meshy_runs). ``costs``
         are its paid tools' prices; ``model``: it downloads a model, which a plan may not allow."""
-        acct, site, self.account_uncertain = self._account()
+        acct, site = self._owner()
         file_hashes = [fingerprint(path) for path in files]
         card_id = _card_identity(kind, self.job)
         card_key = meshy_runs.card_hash(acct, site, kind, card_id[0], card_id[1]) if (acct and card_id) else None
@@ -486,6 +496,7 @@ class Jobs:
             self.notice_key = card_key or meshy_runs.input_hash(kind, settings, file_hashes)
             self.costs, self.makes_model, self.rerun_is_free, self.checked = costs, model, repeatable, False
             yield
+            self._owner()
             self.run.forget()
 
     def balance(self) -> dict:
@@ -569,6 +580,8 @@ class Jobs:
         written down before the call, so if acceptance is unknown the local record is kept without silently resending.
         A ``repeatable`` operation (a remesh or a rig: the same model and settings give the same result) gets a
         request_id derived from them, so running it again answers from the first task for 30 days, uncharged."""
+        self._owner()
+        self.job.raise_if_cancelled()
         arguments = {k: v for k, v in arguments.items() if v is not None and v != ""}
         if not repeatable:
             arguments["request_id"] = str(uuid.uuid4())
@@ -579,7 +592,7 @@ class Jobs:
                 self.run.save(tool, task_id=task_id)
             return task_id
         key = json.dumps({"tool": tool, **arguments}, sort_keys=True)
-        take = retakes(key)
+        take = retakes(key, self._owner()[0])
         arguments["request_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "meshy-unreal-canvas:" + key +
                                                   (f"#{take}" if take else "")))
         if self.run:
@@ -587,19 +600,33 @@ class Jobs:
         try:
             task_id = self.send(tool, arguments)
         except NotMade:
-            note_failed_take(key, take)
+            note_failed_take(key, take, self._owner()[0])
             raise
         if self.run:
             self.run.save(tool, task_id=task_id)
         self.repeatable[task_id] = (key, take)
         return task_id
 
+    def _before_create(self, tool: str) -> None:
+        """Check again at the HTTP boundary, including after a sign-in or 401 refresh."""
+        try:
+            self._owner()
+            self.job.raise_if_cancelled()
+        except BaseException:
+            # No dispatch yet. Undo only this pending step, including a Stop after saving it.
+            self.drop(tool)
+            raise
+
     def send(self, tool: str, arguments: dict, *, earlier: bool = False) -> str:
         """Call a create tool once. If acceptance is unknown (network drop, timeout, temporary unavailability without
         explicit non-creation, or RESULT_UNKNOWN), keep the local record and stop without resending."""
-        self.job.raise_if_cancelled()
+        self._before_create(tool)
         try:
             result = self.client.call(tool, arguments)
+        except meshy_auth.SignInRequired:
+            # No bearer was sent, or it was explicitly rejected with 401.
+            self.drop(tool)
+            raise
         except (*OUTAGES, URLError, OSError):
             if self.run:
                 self.run.set_state("result_unknown")
@@ -679,7 +706,7 @@ class Jobs:
     def spent(self, task_id: str) -> None:
         """A task that gives no result: mark repeatable takes failed and drop unresumed step."""
         if task_id in self.repeatable:
-            note_failed_take(*self.repeatable[task_id])
+            note_failed_take(*self.repeatable[task_id], account=self._owner()[0])
         if self.run and not self.recovering and not self.run.resumed:
             self.run.drop_task(task_id)
 
@@ -688,6 +715,7 @@ class Jobs:
         first, unknown_since = True, None
         while self.clock() < deadline:
             self.job.raise_if_cancelled()
+            self._owner()
             asked = self.clock()
             arguments = {"task_id": task_id, **({"wait_seconds": WAIT_SECONDS} if self.waits else {})}
             try:
@@ -721,6 +749,9 @@ class Jobs:
                 self.tick(f"{label}: done", end)
                 return task
             if status in FAILED:
+                if self.run and task.get("task_id") == task_id and self.run.retry_second_step(task_id):
+                    raise RuntimeError(f"Meshy {label.lower()} {status.lower()}. Step 1 is kept. "
+                                       "Approve the next paid step again in Meshy Recover Task to retry.")
                 if self.recovering or (self.run and self.run.resumed):
                     reason = _text(task.get("error"))
                     raise RuntimeError(f"Saved Meshy {label.lower()} task {status.lower()}"
@@ -808,6 +839,8 @@ class Jobs:
         part = dest.with_suffix(".part")
         try:
             for attempt in range(4):
+                if self.owner:
+                    self._owner()
                 self.job.raise_if_cancelled()
                 try:
                     with self.opener(Request(url, headers={"User-Agent": meshy_auth.USER_AGENT}), timeout=120) \
@@ -824,6 +857,8 @@ class Jobs:
                                            "download it without paying for it again") from None
                     self.tick("Reconnecting to Meshy", 0.96)
                     self.pause(2 ** (attempt + 1))
+            if self.owner:
+                self._owner()
             suffix = check(part)
             if suffix:
                 dest = dest.with_suffix(suffix)
@@ -922,7 +957,7 @@ class Jobs:
     def deliver(self, task: dict, name: str, animation: str | None = None) -> dict:
         """Download a step's model and remember the task that made it, for the cards that work on a Meshy model."""
         glb = self.download(task, name, animation)
-        remember(glb, task["task_id"])
+        remember(glb, task["task_id"], self._owner()[0])
         return {"glb_path": str(glb), "task_id": task["task_id"]}
 
     def text(self) -> dict:
@@ -976,7 +1011,7 @@ class Jobs:
         meshes = _paths(job.get("mesh"))
         if not meshes or not meshes[0].is_file():
             raise ValueError("Connect a mesh")
-        task_id = task_for(meshes[0])
+        task_id = task_for(meshes[0], self._owner()[0])
         if not task_id:
             raise ValueError("Auto-Rig takes a textured character this Meshy extension made on this computer")
         height = job.get("height_meters")
@@ -1033,7 +1068,7 @@ class Jobs:
         meshes = _paths(job.get("mesh"))
         if not meshes or not meshes[0].is_file():
             raise ValueError("Connect a rigged character")
-        rig = task_for(meshes[0])
+        rig = task_for(meshes[0], self._owner()[0])
         if not rig:
             raise ValueError("Meshy Animate takes a character Meshy Auto-Rig made on this computer")
         motion = _text(job.get("source")) == "motion"
@@ -1114,7 +1149,7 @@ class Jobs:
         meshes = _paths(self.job.get("mesh"))
         if not meshes or not meshes[0].is_file():
             raise ValueError("Connect a mesh")
-        task_id = task_for(meshes[0])
+        task_id = task_for(meshes[0], self._owner()[0])
         if not task_id:
             raise ValueError("Remesh takes a model this Meshy extension made on this computer")
         topology = _text(self.job.get("topology"))
@@ -1157,13 +1192,13 @@ class Jobs:
                 raise ValueError(f"{TEXTURE_MODELS[ai_model]} is made at 2K, 4K or 8K")
             arguments = {"ai_model": ai_model, "texture_prompt": prompt, "texture_resolution": resolution or None,
                          "enable_pbr": _flag(job.get("enable_pbr"), True)}
-        if not task_for(meshes[0]):
+        if not task_for(meshes[0], self._owner()[0]):
             self.check_file(meshes[0], "model")
         for path in references:
             self.check_file(path, "image")
 
         def uploads() -> dict:
-            known = task_for(meshes[0])
+            known = task_for(meshes[0], self._owner()[0])
             try:
                 texturable = known and self.client.call("get_task", {"task_id": known}).get("texturable")
             except ToolError as error:
@@ -1198,7 +1233,7 @@ class Jobs:
             with meshy_runs.open_for_recovery(account=acct, site=site, recovery_id=rec_id,
                                               allow_delivered=True, pause=self.pause) as (run, bucket):
                 self.job.raise_if_cancelled()
-                if rec_id.startswith("recent:") and self._account(interactive=False)[:2] != (acct, site):
+                if self._account(interactive=False)[:2] != (acct, site):
                     raise ValueError("The active account changed. Refresh recent results.")
                 run.mark_delivered(bucket, receipt)
             return {"payload": json.dumps({"delivered": True})}
@@ -1255,7 +1290,7 @@ class Jobs:
         recent = rec_id.startswith("recent:")
         if recent and (expected_kind or allow_next or bound_rec or next_token):
             raise ValueError("Recent results can only be downloaded without a paid step.")
-        acct, site, self.account_uncertain = self._account(interactive=not recent)
+        acct, site = self._owner(interactive=not recent)
         self.recovering = True
 
         def pause(seconds: float) -> None:
@@ -1270,8 +1305,7 @@ class Jobs:
             allow_delivered=expected_kind is None,
             pause=pause,
         ) as (self.run, self.bucket):
-            if recent and self._account(interactive=False)[:2] != (acct, site):
-                raise ValueError("The active account changed. Refresh recent results.")
+            self._owner()
             if self.run.archived and allow_next:
                 raise ValueError("This result was already downloaded. Retry without approving a paid step.")
             if self.run.has_unconfirmed_step():
@@ -1286,6 +1320,7 @@ class Jobs:
             self.checked = False
 
             def finish(result: dict) -> dict:
+                self._owner()
                 result["text"] = f"Recovered {type_label} ({result['task_id']})"
                 if expected_kind is not None:  # Built-in cards use their own single-output transport.
                     self.run.forget()
@@ -1307,6 +1342,7 @@ class Jobs:
                 else:
                     animation = self.run.summary.get("animation") if kind == "rig" else None
                     asset = str(self.download(task, "meshy.glb", animation))
+                self._owner()
                 return {"asset_path": asset, "receipt": self.run.delivery_receipt(self.bucket),
                         "text": f"Retrieved {type_label}"}
 
@@ -1317,15 +1353,16 @@ class Jobs:
                 paths = self._download_images(task)
                 return finish({"image_paths": paths, "image_path": paths[0], "task_id": task["task_id"]})
 
+            # Even a poll of an already accepted second task consumes this click's approval.
+            # If the poll reports failure, a later attempt needs a new confirmation.
+            approved = self._verify_next_step_approval(allow_next, bound_rec, next_token)
             if kind == "text":
                 if "text_to_3d_refine" in self.run.steps:
                     task = self.pick_up("text_to_3d_refine", "Texture", 0.52, 0.95)
                     out = self.deliver(task, "meshy.glb")
                     return finish(out)
-                approved = self._verify_next_step_approval(allow_next, bound_rec, next_token) \
-                    if "text_to_3d_refine" in self.run.expected_steps else False
                 task = self.pick_up("text_to_3d_preview", "Preview", 0.03, 0.5)
-                if approved:
+                if approved and "text_to_3d_refine" in self.run.expected_steps:
                     refine_args = dict(self.run.summary.get("next_step_args") or {})
                     self.costs = {"text_to_3d_refine": lambda answer: _price(answer, "prices", "text_to_3d_refine")}
                     task = self.step("text_to_3d_refine", {"preview_task_id": task["task_id"], **refine_args},
@@ -1338,7 +1375,6 @@ class Jobs:
                     task = self.pick_up("animate_model", "Animation", 0.52, 0.95)
                     glb = self.download(task, "meshy-animation.glb")
                     return finish({"glb_path": str(glb), "task_id": task["task_id"]})
-                approved = self._verify_next_step_approval(allow_next, bound_rec, next_token)
                 made = self.pick_up("text_to_motion", "Motion", 0.03, 0.5)
                 if not approved:
                     self.run.set_state("awaiting_next_step")

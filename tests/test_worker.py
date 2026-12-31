@@ -1411,17 +1411,223 @@ class RecoveryTests(WorkerCase):
         self._sign_in_fake("acct-a", "2")
         self.assertEqual((meshy_worker.task_for(mesh), meshy_worker.retakes("remesh-k")), ("task-a-1", 1))
 
+    def test_relogin_or_refresh_cannot_redirect_a_paid_call(self):
+        for boundary in ("expired", "create", "refresh", "site", "unknown", "opaque", "stop", "same"):
+            with self.subTest(boundary=boundary):
+                self._sign_in_default("first")
+                if boundary == "expired":
+                    self._saved_session["expires_at"] = 0
+                server, paid = FakeServer(), []
+                client = meshy_mcp.Client()
+                client._initialized = True
+                rejected = False
+
+                def login(*args, **kwargs):
+                    self._sign_in_default("second")
+                    return dict(self._saved_session)
+
+                def http(method, url, *, form=None, body=None, headers=None, **kw):
+                    nonlocal rejected
+                    if form:
+                        if boundary == "opaque":
+                            return 200, {}, b'{"access_token":"opaque","expires_in":900}'
+                        if boundary in ("refresh", "same", "stop"):
+                            if boundary == "stop":
+                                self.job.stopped = True
+                            sub = "second" if boundary == "refresh" else "first"
+                            return 200, {}, json.dumps({"access_token": fake_jwt(sub, "2"),
+                                                        "expires_in": 900}).encode()
+                        return 400, {}, b'{"error":"invalid_grant"}'
+                    name = body["params"]["name"]
+                    if name == "text_to_3d_preview":
+                        if not rejected and boundary not in ("expired", "site", "unknown"):
+                            rejected = True
+                            return 401, {"www-authenticate": "Bearer invalid_token"}, b""
+                        paid.append(headers["Authorization"] == "Bearer " + fake_jwt("first", "2"))
+                    result = server.call(name, body["params"]["arguments"])
+                    if name == "get_balance" and boundary == "site":
+                        self._saved_session["resource"] = "https://other.invalid/mcp"
+                    if name == "get_balance" and boundary == "unknown":
+                        self._saved_session.pop("user_id")
+                        self._saved_session["access_token"] = "opaque"
+                    return 200, {"content-type": "application/json"}, json.dumps(
+                        {"id": body["id"], "result": {"structuredContent": result}}).encode()
+
+                with mock.patch.object(meshy_auth, "http", http), mock.patch.object(meshy_auth, "sign_in", login):
+                    fields = {**self.fields("text"), "prompt": boundary}
+                    if boundary == "stop":
+                        with self.assertRaises(Stopped):
+                            self.run_on(client, "text", fields)
+                        self.assertEqual(paid, [])
+                    elif boundary == "same":
+                        self.run_on(client, "text", fields)
+                        self.assertEqual(paid, [True])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "account|sign-in|site"):
+                            self.run_on(client, "text", fields)
+                        self.assertEqual(paid, [])
+                for who in ("first", "second"):
+                    self._sign_in_default(who)
+                    self.assertEqual(meshy_runs.list_records(*meshy_auth.account_site()), [])
+
+    def test_missing_site_or_conflicting_subject_cannot_start_a_run(self):
+        for change in ({"resource": ""}, {"user_id": "different"}):
+            self._sign_in_default()
+            self._saved_session.update(change)
+            server = FakeServer()
+            with self.assertRaisesRegex(RuntimeError, "account|site"):
+                self.run_on(server, "text")
+            self.assertEqual(server.calls, [])
+
+    def test_auto_resume_rechecks_ownership_after_locking(self):
+        server = FakeServer()
+        self.stopped_when(server, "get_task", "text")
+        acquire = meshy_runs._acquire_with_wait
+
+        def replace(path, pause):
+            handle = acquire(path, pause)
+            record = json.loads(path.read_text(encoding="utf-8"))
+            record["account_hash"] = "another"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            return handle
+
+        server.calls.clear()
+        with mock.patch.object(meshy_runs, "_acquire_with_wait", replace), self.assertRaisesRegex(RuntimeError, "changed"):
+            self.run_on(server, "text")
+        self.assertEqual(server.calls, [])
+
+    def test_switch_after_acceptance_keeps_only_the_original_task(self):
+        server = FakeServer()
+        original = server.call
+
+        def switch(name, args):
+            result = original(name, args)
+            if name == "text_to_3d_preview":
+                self._sign_in_default("other")
+            return result
+
+        with mock.patch.object(server, "call", switch), self.assertRaisesRegex(RuntimeError, "account"):
+            self.run_on(server, "text")
+        self.assertEqual(meshy_runs.list_records(*meshy_auth.account_site()), [])
+        self.assertNotIn("get_task", server.names())
+        self._sign_in_default()
+        self.assertEqual(self.run_on(server, "text")["task_id"], "text_to_3d_preview-1")
+        self.assertEqual(server.made, 1)
+
+    def test_unscoped_assets_and_retakes_are_not_shared(self):
+        self._saved_session.clear()
+        meshy_worker.remember(self.image, "old")
+        meshy_worker.note_failed_take("key", 0)
+        self._sign_in_default()
+        self.assertIsNone(meshy_worker.task_for(self.image))
+        self.assertEqual(meshy_worker.retakes("key"), 0)
+        legacy = self.root / "state" / "assets" / meshy_worker.fingerprint(self.image)
+        legacy.write_text("unattributed", encoding="utf-8")
+        self.assertIsNone(meshy_worker.task_for(self.image))
+
+    def test_failed_second_step_keeps_first_and_requires_new_approval(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            with self.subTest(kind=kind):
+                server = FakeServer()
+                self.stopped_when(server, first, kind, fields)
+                rid = meshy_runs.list_records(*meshy_auth.account_site(), kind=kind)[0]["id"]
+                approval = {"recovery_id": rid, "allow_next_paid_step": True,
+                            "next_step_record_id": rid, "next_step_token": "once-" + kind}
+                server.states[second + "-2"] = [("FAILED", 100)]
+                with self.assertRaisesRegex(RuntimeError, "failed"):
+                    self.run_on(server, "recover", approval)
+                with self.assertRaisesRegex(ValueError, "already been used"):
+                    self.run_on(server, "recover", approval)
+                if kind == "text":
+                    result = self.run_on(server, "recover", {"recovery_id": rid})
+                    self.assertEqual(result["task_id"], first + "-1")
+                    self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Motion.*kept"):
+                        self.run_on(server, "recover", {"recovery_id": rid})
+                self.assertEqual(server.made, 2)
+                result = self.run_on(server, "recover", {**approval, "next_step_token": "again-" + kind})
+                self.assertEqual((result["task_id"], len(server.ids(first))), (second + "-3", 1))
+
+    def test_polling_a_failed_second_task_cannot_arm_a_future_retry(self):
+        server = FakeServer()
+        fields = {"prompt": "vase", "should_texture": True, **self.TEXT_IDS}
+        self.stopped_when(server, "text_to_3d_refine", "text", fields)
+        rid = meshy_runs.list_records(*meshy_auth.account_site())[0]["id"]
+        server.states["text_to_3d_refine-2"] = [("CANCELED", 100)]
+        approval = {"recovery_id": rid, "allow_next_paid_step": True,
+                    "next_step_record_id": rid, "next_step_token": "poll"}
+        with self.assertRaisesRegex(RuntimeError, "canceled"):
+            self.run_on(server, "recover", approval)
+        with self.assertRaisesRegex(ValueError, "already been used"):
+            self.run_on(server, "recover", approval)
+        self.assertEqual(server.made, 2)
+
+    def test_account_switch_during_recovery_download_preserves_record_and_asset_owner(self):
+        server = FakeServer()
+        self.stopped_when(server, "get_task", "text")
+        rid = meshy_runs.list_records(*meshy_auth.account_site())[0]["id"]
+        original = server.call
+
+        def switch(name, args):
+            if name == "download_model":
+                self._sign_in_default("other")
+            return original(name, args)
+
+        self.opened.clear()
+        with mock.patch.object(server, "call", switch), self.assertRaisesRegex(RuntimeError, "account"):
+            self.run_on(server, "recover", {"recovery_id": rid})
+        self.assertEqual(self.opened, [])
+        self.assertEqual(meshy_runs.list_records(*meshy_auth.account_site()), [])
+        self._sign_in_default()
+        self.assertEqual(self.run_on(server, "recover", {"recovery_id": rid})["task_id"], "text_to_3d_preview-1")
+        self.assertEqual(server.made, 1)
+
+    def test_corrupt_approval_history_stops_replay(self):
+        bucket = meshy_runs.account_bucket(*meshy_auth.account_site())
+        meshy_runs.consume_one_shot_nonce(bucket, "once", scope="next_step")
+        path = bucket / "consumed-nonces.json"
+        for damaged in ("{", "[]", '{"key":"invalid"}'):
+            path.write_text(damaged, encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "read"):
+                meshy_runs.consume_one_shot_nonce(bucket, "once", scope="next_step")
+            self.assertEqual(path.read_text(encoding="utf-8"), damaged)
+
+    def test_second_click_before_first_save_stops_without_creating(self):
+        server = FakeServer()
+        original = server.call
+
+        def overlap(name, args):
+            if name == "get_balance":
+                with mock.patch.object(server, "call", original), self.assertRaisesRegex(RuntimeError, "in progress"):
+                    self.run_on(server, "text")
+            return original(name, args)
+
+        with mock.patch.object(server, "call", overlap):
+            self.run_on(server, "text")
+        self.assertEqual(server.made, 1)
+
+    def test_stop_between_save_and_send_leaves_no_unknown_create(self):
+        server = FakeServer()
+        original = meshy_runs.Run.save
+
+        def stop(record, *args, **kwargs):
+            original(record, *args, **kwargs)
+            self.job.stopped = True
+
+        with mock.patch.object(meshy_runs.Run, "save", stop), self.assertRaises(Stopped):
+            self.run_on(server, "text")
+        self.assertEqual((server.made, meshy_runs.list_records(*meshy_auth.account_site())), (0, []))
+
     def test_uncertain_account_identity_does_not_drop_record_or_recharge(self):
         self._session_store()
         self._sign_in_fake("acct-opaque", "1", include_user_id=False, raw_token="opaque-token-no-sub")
         server = FakeServer()
         fields = {"prompt": "pillar", "should_texture": False, **self.TEXT_IDS}
-        self.stopped_when(server, "get_task", "text", fields)
-        self.assertEqual(server.made, 1)
-        # While account identity is uncertain, retrying must neither drop the record nor auto-create a new paid task.
-        with self.assertRaisesRegex(RuntimeError, "account|sign in|kept"):
-            self.run_on(server, "text", fields)
-        self.assertEqual(server.made, 1)
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "account|sign in|confirmed"):
+                self.run_on(server, "text", fields)
+        self.assertEqual(server.calls, [])
 
     def test_a_repeatable_step_says_what_it_costs_when_credits_run_out(self):
         for kind, fields, tool in self.repeatable():

@@ -1068,12 +1068,10 @@ class NonTextAndManualRecoveryTests(RecoveryPolicyCase):
         server = CountingServer()
         ids = {"_meshy_canvas_id": "c-opq", "_meshy_node_id": "n-opq"}
         fields = {"prompt": "stone arch", "should_texture": False, **ids}
-        self.stop_on(server, "get_task", "text", fields)
-        self.assertEqual(server.create_count(), 1)
-        # Account identity is uncertain -> must NOT auto-resume and must NOT create a second paid task.
-        with self.assertRaisesRegex(RuntimeError, "account|sign in|confirmed"):
-            self.run_job("text", fields, server)
-        self.assertEqual(server.create_count(), 1)
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "account|sign in|confirmed"):
+                self.run_job("text", fields, server)
+        self.assertEqual(server.create_count(), 0)
 
     def test_double_click_same_text_card_and_concurrent_reads_do_not_duplicate_or_corrupt(self):
         server = CountingServer()

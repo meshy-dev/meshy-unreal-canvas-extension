@@ -241,6 +241,9 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
     cards = card_options()
     calls, refused, failures = [], 0, []
     with tempfile.TemporaryDirectory() as tmp, \
+            mock.patch.object(meshy_store, "load", return_value={
+                "user_id": "offline", "access_token": "offline", "resource": "https://offline.invalid/mcp",
+            }), \
             mock.patch.object(meshy_store, "state_dir", return_value=Path(tmp) / "state"):
         root = Path(tmp)
         (root / "state").mkdir()
