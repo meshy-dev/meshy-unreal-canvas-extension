@@ -363,6 +363,12 @@ class Run:
 
     def set_state(self, state: str) -> None:
         if not self.archived and self.state != state:
+            # The required status check could not include texture approval. Keep the
+            # confirmed preview available even after the card acknowledges its download.
+            if (self.state == "status_unknown" and state == "awaiting_next_step"
+                    and self.expected_steps == ["text_to_3d_preview", "text_to_3d_refine"]
+                    and set(self.steps) == {"text_to_3d_preview"}):
+                self.summary["retry_second"] = True
             self.state = state
             if not self.legacy:
                 self._write()
@@ -430,7 +436,7 @@ class Run:
             step.get("image_count") for step in self.steps.values())
         if incomplete or not self.steps or self.has_unconfirmed_step() or receipt != self.delivery_receipt(bucket):
             raise ValueError("The saved task changed before delivery. Refresh Meshy Recover Task.")
-        # After a failed refine, retrieving the preview must not close the option to retry.
+        # A rechecked preview or a failed refine still needs separate texture approval.
         if self.summary.get("retry_second") and set(self.steps) == {"text_to_3d_preview"}:
             return
         # An adapter return does not prove Canvas imported the file. Keep an explicit, download-only

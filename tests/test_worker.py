@@ -861,6 +861,42 @@ class RecoveryTests(WorkerCase):
         self.assertEqual(set(server.names()), {"get_task", "download_model"})
         self.assertEqual(server.made, 1)
 
+    def test_invalid_picture_lists_do_not_pin_the_count_before_a_download(self):
+        link = "https://assets.meshy.ai/one.png"
+        self.image_bytes = b"\x89PNG\r\n\x1a\n...."
+        for i, invalid in enumerate(([link, " "], [link, link])):
+            with self.subTest(invalid=invalid):
+                self._sign_in_default(f"pictures-{i}")
+                server = FakeServer()
+
+                def pictures(links):
+                    server.script = {"get_task": [{"task_id": "text_to_image-1", "status": "SUCCEEDED",
+                                                   "image_urls": links}]}
+
+                def recover(selection, links):
+                    pictures(links)
+                    return self.run_job("recover", {"recovery_id": selection}, server)[2]
+
+                pictures(invalid)
+                before = len(self.opened)
+                with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                    self.run_job("imagegen", {"prompt": f"trees {i}"}, server)
+                account = meshy_auth.account_site()
+                rid = meshy_runs.list_records(*account, kind="imagegen")[0]["id"]
+                with self.assertRaisesRegex(RuntimeError, "picture"):
+                    recover(rid, invalid + [link])
+                self.assertEqual(len(self.opened), before)
+                result = recover(rid, [link])
+                self.assertEqual(result["image_paths"], [result["asset_path"]])
+                self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+                self.assertEqual(meshy_runs.list_records(*account), [])
+                recent = meshy_runs.list_recent(*account)[0]["id"]
+                with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                    recover(recent, invalid)
+                self.assertEqual(len(recover(recent, [link])["image_paths"]), 1)
+                self.assertEqual(len(server.ids("text_to_image")), 1)
+                self.assertEqual(len(self.opened), before + 2)
+
     def test_image_recovery_validates_every_link_and_retries_the_whole_set(self):
         server = FakeServer()
         self.stopped_when(server, "get_task", "imagegen")
@@ -877,7 +913,7 @@ class RecoveryTests(WorkerCase):
         stale = meshy_runs.Run(bucket / (rid + ".json")).delivery_receipt(bucket)
         with self.assertRaisesRegex(ValueError, "changed"):
             self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": stale})
-        for urls in ([], [links[0], None], ["", links[1]], [links[0], links[0]], links[:1]):
+        for urls in ([], [links[0], None], ["", links[1]], [links[0], links[0]]):
             with self.assertRaises((RuntimeError, ValueError)):
                 recover(rid, urls)
         with mock.patch.object(self, "opener", side_effect=[FakeResponse(self.image_bytes), FakeResponse(b"bad")]):
@@ -960,6 +996,47 @@ class RecoveryTests(WorkerCase):
             self.run_on(server, "recover", approval)
         self.assertEqual(set(server.names()), {"get_task"})
         self.assertEqual(server.made, 1)
+
+    def test_rechecked_first_step_keeps_the_original_task_for_fresh_approval(self):
+        for kind, fields, first, second, _ in self.two_steps():
+            with self.subTest(kind=kind):
+                task = first + "-1"
+                previous = meshy_runs.list_recent(*meshy_auth.account_site())
+                server = FakeServer(states={task: [("RESULT_UNKNOWN", 0)]})
+                with self.assertRaisesRegex(RuntimeError, "cannot say"):
+                    self.run_on(server, kind, fields)
+                account = meshy_auth.account_site()
+                rid = meshy_runs.list_records(*account, kind=kind)[0]["id"]
+                approval = {"recovery_id": rid, "allow_next_paid_step": True,
+                            "next_step_record_id": rid, "next_step_token": "early-" + kind}
+                with self.assertRaisesRegex(ValueError, "status"):
+                    self.run_on(server, "recover", approval)
+                server.calls.clear()
+                server.states[task] = [("SUCCEEDED", 100)]
+                if kind == "text":
+                    preview = self.run_on(server, "recover", {"recovery_id": rid})
+                    self.assertEqual(preview["task_id"], task)
+                    for _ in range(2):
+                        self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": preview["receipt"]})
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Motion.*kept"):
+                        self.run_on(server, "recover", {"recovery_id": rid})
+                record, = meshy_runs.list_records(*account, kind=kind)
+                self.assertEqual((record["id"], record["task_id"], record["awaiting_next_step"]), (rid, task, True))
+                self.assertEqual(meshy_runs.list_recent(*account), previous)
+                self._sign_in_default("other")
+                with self.assertRaisesRegex(ValueError, "account"):
+                    self.run_on(server, "recover", approval)
+                self._sign_in_default()
+                with self.assertRaisesRegex(ValueError, "already been used"):
+                    self.run_on(server, "recover", approval)
+                self.assertEqual(server.made, 1)
+                self.assertTrue(set(server.names()) <= {"get_task", "download_model"})
+                result = self.run_on(server, "recover", {**approval, "next_step_token": "fresh-" + kind})
+                self.assertEqual(server.args(second)["preview_task_id" if kind == "text" else "motion_task_id"], task)
+                self.assertEqual(server.made, 2)
+                self.run_on(server, "runs", {"delivered_id": rid, "delivery_receipt": result["receipt"]})
+                self.assertEqual(meshy_runs.list_records(*account, kind=kind), [])
 
     def test_unusable_task_ids_cannot_be_polled_or_approve_a_step(self):
         for index, bad in enumerate(("  ", 42, None)):

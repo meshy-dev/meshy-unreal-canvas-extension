@@ -878,10 +878,10 @@ class Jobs:
         links = task.get("image_urls")
         if not isinstance(links, list) or not links:
             raise RuntimeError("Meshy returned no pictures. Retry the saved task.")
-        if self.run:
-            self.run.check_image_count(task["task_id"], len(links))
         if any(not _text(link) for link in links) or len(set(links)) != len(links):
             raise RuntimeError("Meshy returned an incomplete picture list. Retry the saved task.")
+        if self.run:
+            self.run.check_image_count(task["task_id"], len(links))
         self.tick("Downloading the picture", 0.92)
         return [str(self.fetch(url, f"meshy-image-{i + 1}.png", _image_suffix)) for i, url in enumerate(links)]
 

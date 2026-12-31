@@ -121,6 +121,9 @@ class MockClient:
             }
         if name == "get_task":
             tid = arguments["task_id"]
+            if cfg["force_create_outcome"] == "unknown-preview-status":
+                meshy_worker.UNKNOWN_PATIENCE = -1
+                return {"task_id": tid, "status": "RESULT_UNKNOWN"}
             ttype = srv["types"].get(tid, "rigging" if tid.startswith("rig_model-") else "text-to-3d-preview")
             return {
                 "task_id": tid, "status": "SUCCEEDED", "progress": 100, "formats": ["glb"],
@@ -554,6 +557,49 @@ async function exerciseCanvasRecovery() {
   assert.ok(dispatch.filter(d => d.schema === "meshy-canvas-runs").every(d => !d.node));
   activeAccount = signedIn;
   console.log("Canvas recovery: helper isolation, remount, owner, FIFO, cold retry and receipt checks passed");
+}
+
+async function exercisePreviewRecheck() {
+  activeAccount = "acct-preview";
+  const text = uiKinds.get("meshyCanvas.text");
+  const source = text.factory();
+  source.id = "source";
+  source.params = { ...source.params, prompt: "a glazed vase", should_texture: true };
+  const before = getCreates();
+  forceCreateOutcome = "unknown-preview-status";
+  await assert.rejects(text.adapter.run({ node: source, canvasId: "preview", inputs: {} }), /cannot say/);
+  forceCreateOutcome = "";
+  assert.equal(getCreates(), before + 1);
+
+  const def = uiKinds.get("meshyCanvas.recover");
+  const node = def.factory();
+  node.id = "preview-recovery";
+  nodeStore.set(node.id, node);
+  const props = { node, canvasId: "preview", inputs: {} };
+  const view = createMount(def.editor);
+  const field = key => findRowControl(view.render(props), key)?.props;
+  await field("refresh").onClick();
+  const id = field("recovery_record_id").options[1].value;
+  field("recovery_record_id").onChange(id);
+  assert.equal(field("allow_next_paid_step"), undefined);
+  const sent = receiptCalls;
+  const preview = await def.adapter.run(props);
+  assert.ok(fs.existsSync(preview.outputFilePaths["output.glb"]));
+  assert.equal(receiptCalls, sent + 1);
+  assert.equal(getCreates(), before + 1);
+  await field("refresh").onClick();
+  assert.ok(field("recovery_record_id").options.some(o => o.value === id), "Preview lost its texture option");
+  field("recovery_record_id").onChange(id);
+  assert.equal(field("allow_next_paid_step").checked, false);
+  field("allow_next_paid_step").onChange(true);
+  const textured = await def.adapter.run(props);
+  assert.ok(fs.existsSync(textured.outputFilePaths["output.glb"]));
+  assert.equal(receiptCalls, sent + 2);
+  assert.equal(getCreates(), before + 2);
+  await field("refresh").onClick();
+  assert.equal(field("recovery_record_id").options.length, 1);
+  view.unmount();
+  activeAccount = "acct-a";
 }
 
 async function exerciseImageVersions() {
@@ -1082,6 +1128,7 @@ try {
   assert.equal(counters.explicit_start_new_creates, 1, "Expected 1 explicit start-new create");
   await exerciseCanvasRecovery();
   await exerciseImageVersions();
+  await exercisePreviewRecheck();
   console.log(JSON.stringify({ ok: true, counters, recovered_kinds: recoveredKinds }));
 } finally {
   for (const r of realms.values()) r.loadController.abort();
