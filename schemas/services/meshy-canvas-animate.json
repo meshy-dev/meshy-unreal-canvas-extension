@@ -75,7 +75,10 @@
       "actions": "{{params.actions}}",
       "motion_prompt": "{{params.motion_prompt}}",
       "duration": "{{params.duration}}",
-      "mode": "{{params.mode}}"
+      "mode": "{{params.mode}}",
+      "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
+      "_meshy_node_id": "{{params._meshy_node_id}}",
+      "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
       "mesh": "glb_path"

@@ -22,6 +22,50 @@
     },
     {
       "type": "select",
+      "key": "skeleton_template",
+      "label": "Skeleton",
+      "default": "",
+      "options": [
+        {
+          "value": "",
+          "label": "Mixamo (default)"
+        },
+        {
+          "value": "ue5_mannequin",
+          "label": "UE5 Mannequin"
+        },
+        {
+          "value": "meshyrig",
+          "label": "Meshy"
+        },
+        {
+          "value": "unity_humanoid",
+          "label": "Unity Humanoid"
+        },
+        {
+          "value": "max_biped",
+          "label": "3ds Max Biped"
+        },
+        {
+          "value": "maya_human_ik",
+          "label": "Maya HumanIK"
+        },
+        {
+          "value": "blender_rigify_basic_human",
+          "label": "Blender Rigify (basic human)"
+        },
+        {
+          "value": "cc5_hd_neutral_base",
+          "label": "Character Creator 5"
+        },
+        {
+          "value": "daz_genesis9",
+          "label": "Daz Genesis 9"
+        }
+      ]
+    },
+    {
+      "type": "select",
       "key": "animation",
       "label": "Result",
       "default": "",
@@ -39,6 +83,20 @@
           "label": "Running animation"
         }
       ]
+    },
+    {
+      "type": "text",
+      "key": "recovery_id",
+      "label": "Recover saved task ID",
+      "default": "",
+      "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
+    },
+    {
+      "type": "text",
+      "key": "confirm_new",
+      "label": "One-time new-run code",
+      "default": "",
+      "placeholder": "Optional: paste a one-time code shown when an unfinished task exists"
     }
   ],
   "pins": [],
@@ -48,7 +106,10 @@
     "inputs": {
       "mesh": "{{inputs.mesh}}",
       "height_meters": "{{params.height_meters}}",
-      "animation": "{{params.animation}}"
+      "skeleton_template": "{{params.skeleton_template}}",
+      "animation": "{{params.animation}}",
+      "recovery_id": "{{params.recovery_id}}",
+      "confirm_new": "{{params.confirm_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

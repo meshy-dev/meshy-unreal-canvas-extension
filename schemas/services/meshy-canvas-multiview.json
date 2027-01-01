@@ -20,16 +20,8 @@
           "label": "Meshy latest"
         },
         {
-          "value": "meshy-7",
-          "label": "Meshy 7"
-        },
-        {
-          "value": "meshy-6",
-          "label": "Meshy 6"
-        },
-        {
-          "value": "meshy-6-lite",
-          "label": "Meshy 6 Lite (draft)"
+          "value": "meshy-7.5",
+          "label": "Meshy 7.5"
         }
       ]
     },
@@ -64,14 +56,14 @@
         },
         {
           "value": "quad",
-          "label": "Quads (remeshes)"
+          "label": "Quads"
         }
       ]
     },
     {
       "type": "number",
       "key": "target_polycount",
-      "label": "Face count (0 = model default; otherwise remeshes)",
+      "label": "Face count (0 = model default)",
       "min": 0,
       "max": 300000,
       "step": 1000,
@@ -114,7 +106,10 @@
       "texture_prompt": "{{params.texture_prompt}}",
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
-      "pose_mode": "{{params.pose_mode}}"
+      "pose_mode": "{{params.pose_mode}}",
+      "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
+      "_meshy_node_id": "{{params._meshy_node_id}}",
+      "start_new_token": "{{params._meshy_start_new_token}}"
     },
     "outputs": {
       "mesh": "glb_path"

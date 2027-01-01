@@ -41,7 +41,7 @@ READS = {
     "create_upload": ["upload_id", "upload_url", "upload_method", "upload_headers"],
     "get_task": ["status", "progress", "error", "image_urls", "texturable", "formats"],
     "download_model": ["url"],
-    "get_balance": ["balance"],
+    "get_balance": ["balance", "prices", "downloads", "other_prices"],
     "list_animations": ["animations"],
 }
 # Tools the worker calls outside the cards' option matrix: the Account Status card's balance.
@@ -150,7 +150,10 @@ class Recorder:
         if name == "download_model":
             return {"url": f"https://assets.meshy.ai/{arguments['task_id']}/model.glb"}
         if name == "get_balance":
-            return {"balance": 1000}
+            return {"balance": 1000, "prices": {
+                "text_to_3d_refine": 10, "geometry_resolution": {"2k": 5, "4k": 5},
+                "geometry": {m: 20 for m in meshy_worker.GEOMETRY_MODELS},
+                "texture": {m: {"2k": 10, "4k": 10, "8k": 15} for m in meshy_worker.TEXTURE_MODELS}}}
         return {"task_id": f"task-{name}-{len(self.calls)}", "task_type": name, "status": "CREATED"}
 
 
@@ -238,6 +241,9 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
     cards = card_options()
     calls, refused, failures = [], 0, []
     with tempfile.TemporaryDirectory() as tmp, \
+            mock.patch.object(meshy_store, "load", return_value={
+                "user_id": "offline", "access_token": "offline", "resource": "https://offline.invalid/mcp",
+            }), \
             mock.patch.object(meshy_store, "state_dir", return_value=Path(tmp) / "state"):
         root = Path(tmp)
         (root / "state").mkdir()
@@ -280,7 +286,11 @@ def record_calls(texturable_variants=(False, True)) -> tuple[list[tuple[str, str
                         job = _Job({"out_dir": str(root / f"out-{run}"), **fields})
                         recorder = Recorder(texturable)
                         try:
-                            getattr(meshy_worker.Jobs(job, recorder, sleep=lambda s: None, opener=_opener), kind)()
+                            jobs = meshy_worker.Jobs(job, recorder, sleep=lambda s: None, opener=_opener)
+                            result = getattr(jobs, kind)()
+                            if kind == "text":
+                                receipt = _Job({"delivered_id": result["record_id"], "delivery_receipt": result["receipt"]})
+                                meshy_worker.Jobs(receipt, recorder).runs()
                         except ValueError:
                             refused += 1
                             continue

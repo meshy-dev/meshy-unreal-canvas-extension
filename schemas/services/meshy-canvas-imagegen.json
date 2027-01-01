@@ -37,6 +37,20 @@
         "2:3"
       ],
       "default": "1:1"
+    },
+    {
+      "type": "text",
+      "key": "recovery_id",
+      "label": "Recover saved task ID",
+      "default": "",
+      "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
+    },
+    {
+      "type": "text",
+      "key": "confirm_new",
+      "label": "One-time new-run code",
+      "default": "",
+      "placeholder": "Optional: paste a one-time code shown when an unfinished task exists"
     }
   ],
   "pins": [],
@@ -46,7 +60,9 @@
     "inputs": {
       "prompt": "{{params.prompt}}",
       "aspect_ratio": "{{params.aspectRatio}}",
-      "image": "{{inputs.image}}"
+      "image": "{{inputs.image}}",
+      "recovery_id": "{{params.recovery_id}}",
+      "confirm_new": "{{params.confirm_new}}"
     },
     "outputs": {
       "image": "image_paths"

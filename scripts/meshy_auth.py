@@ -26,7 +26,7 @@ from urllib.request import Request, urlopen
 
 import meshy_store
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 USER_AGENT = f"meshy-unreal-canvas/{VERSION}"
 RESOURCE = os.environ.get("MESHY_MCP_URL", "https://mcp.meshy.ai/mcp")
 CALLBACK_PATH = "/callback"
@@ -108,6 +108,20 @@ def discover(resource: str = RESOURCE) -> dict:
 
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _jwt_subject(token: str | None) -> str:
+    """Read the ``sub`` claim of a JWT for local record partitioning only (never for authorization)."""
+    if not isinstance(token, str) or token.count(".") != 2:
+        return ""
+    part = token.split(".")[1]
+    try:
+        raw = base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+        claims = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    sub = claims.get("sub") if isinstance(claims, dict) else None
+    return sub.strip() if isinstance(sub, str) else ""
 
 
 class _Callback(BaseHTTPRequestHandler):
@@ -222,8 +236,59 @@ def _save(server: dict, client: dict | None, tokens: dict | None, previous: dict
         refresh = tokens.get("refresh_token") or (previous or {}).get("refresh_token")
         if refresh:
             session["refresh_token"] = refresh
+        user_id = tokens.get("user_id") or _jwt_subject(tokens.get("access_token"))
+        if isinstance(user_id, str) and user_id.strip():
+            session["user_id"] = user_id.strip()
     meshy_store.save(session)
     return session
+
+
+def current_resource(session: dict | None = None) -> str:
+    """The active Meshy MCP endpoint URL (identifies the Meshy site)."""
+    env_url = os.environ.get("MESHY_MCP_URL", "").strip()
+    if env_url:
+        return env_url
+    if isinstance(session, dict) and isinstance(session.get("resource"), str) and session["resource"].strip():
+        return session["resource"].strip()
+    return RESOURCE
+
+
+def account_site(session: dict | None = None, *, resource: str | None = None) -> tuple[str | None, str]:
+    """A stable local partition key for the active Meshy account and its site URL (never a plaintext secret,
+    never used for authorization). Returns ``(None, site)`` when no account identity can be confirmed."""
+    key = os.environ.get("MESHY_API_KEY")
+    if key:
+        site = (resource or current_resource(None)).strip()
+        digest = hashlib.sha256(f"{site}\0{key}".encode()).hexdigest()
+        return f"key:{digest}", site
+    session = meshy_store.load() if session is None else session
+    site = (resource or current_resource(session)).strip()
+    subject = _jwt_subject(session.get("access_token"))
+    uid = session.get("user_id") or subject
+    if not signed_in(session) or (subject and uid != subject):
+        return None, site
+    if isinstance(uid, str) and uid.strip():
+        session_site = session.get("resource")
+        if not isinstance(session_site, str) or not site or session_site.strip() != site:
+            return None, site
+        return f"user:{site}:{uid.strip()}", site
+    return None, site
+
+
+def check_bearer(owner: tuple[str, str], resource: str, token: str) -> None:
+    """Check the actual outbound bearer against the same snapshot used for local ownership."""
+    key = os.environ.get("MESHY_API_KEY")
+    session = {} if key else meshy_store.load()
+    if (not token or token != (key or session.get("access_token"))
+            or account_site(session, resource=resource) != owner):
+        raise SignInRequired("Meshy account or site changed. Check your sign-in and select the task again.")
+
+
+def account_id(session: dict | None = None, *, resource: str | None = None) -> str | None:
+    """A stable local partition key for the active Meshy account (never a plaintext secret, never used for
+    authorization). Returns None when no account identity can be confirmed."""
+    acct, _ = account_site(session, resource=resource)
+    return acct
 
 
 def signed_in(session: dict | None = None) -> bool:
@@ -270,7 +335,7 @@ def access_token(tick, *, rejected: str | None = None, interactive: bool = True)
             if status in (429, 503) or status >= 500:
                 raise TransientAuthError("Meshy could not refresh the sign-in just now; try again")
             error = _oauth_error(status, payload)
-            for key_name in ("access_token", "refresh_token", "expires_at"):
+            for key_name in ("access_token", "refresh_token", "expires_at", "user_id"):
                 session.pop(key_name, None)
             if error == "invalid_client":
                 session.pop("client_id", None)
@@ -292,7 +357,7 @@ def sign_out() -> bool:
             except (URLError, OSError, TimeoutError):
                 pass
         had = bool(token)
-        for key_name in ("access_token", "refresh_token", "expires_at"):
+        for key_name in ("access_token", "refresh_token", "expires_at", "user_id"):
             session.pop(key_name, None)
         if session:
             meshy_store.save(session)

@@ -1,0 +1,35 @@
+{
+  "kind": "service",
+  "id": "meshy-canvas-runs",
+  "label": "Meshy Unfinished Tasks",
+  "category": "worker",
+  "capabilities": [
+    "meshy-runs"
+  ],
+  "auth": "none",
+  "version": 1,
+  "params": [
+    {
+      "type": "text",
+      "key": "card_kind",
+      "label": "Card type",
+      "default": "all"
+    }
+  ],
+  "pins": [],
+  "transport": {
+    "kind": "local-worker",
+    "worker": "meshy-canvas-runs",
+    "inputs": {
+      "card_kind": "{{params.card_kind}}",
+      "_meshy_canvas_id": "{{params._meshy_canvas_id}}",
+      "_meshy_node_id": "{{params._meshy_node_id}}",
+      "issue_start_new": "{{params.issue_start_new}}",
+      "delivered_id": "{{params.delivered_id}}",
+      "delivery_receipt": "{{params.delivery_receipt}}"
+    },
+    "outputs": {
+      "payload": "payload"
+    }
+  }
+}

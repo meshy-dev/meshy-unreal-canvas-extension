@@ -17,6 +17,19 @@ import meshy_auth
 PROTOCOL_VERSION = "2025-11-25"
 MAX_RETRIES = 3
 INVALID_PARAMS = -32602  # JSON-RPC; the server's answer to a tool it does not offer
+CREATE_TOOLS = frozenset({
+    "image_to_3d",
+    "multi_image_to_3d",
+    "text_to_3d_preview",
+    "text_to_3d_refine",
+    "text_to_image",
+    "image_to_image",
+    "texture_model",
+    "remesh_model",
+    "rig_model",
+    "animate_model",
+    "text_to_motion",
+})
 _ids = itertools.count(1)
 
 
@@ -36,27 +49,44 @@ class RpcError(RuntimeError):
         self.code = code
 
 
+class CreateRejected(RuntimeError):
+    """The server rejected a create with 401 and refreshing failed before a second dispatch."""
+
+
 class NetworkError(RuntimeError):
-    """Meshy could not be reached (after a few quick retries). The call may be tried again."""
+    """Meshy could not be reached, or answered that it is busy or broken (HTTP 429 or 5xx), after a few quick retries.
+    The call may be tried again."""
 
 
 class Client:
-    def __init__(self, tick=lambda message: None, *, interactive: bool = True, resource: str | None = None):
+    def __init__(self, tick=lambda message: None, *, interactive: bool = True, resource: str | None = None,
+                 pause=None):
         self.tick = tick
+        self.pause = pause or time.sleep  # waits between retries, and may raise to end the call
         self.interactive = interactive
         self.resource = resource or meshy_auth.RESOURCE
         self.protocol = PROTOCOL_VERSION
         self._token = None
         self._initialized = False
-        self.note = ""  # the server's note to the last tool answer, such as the downloads a plan has left
+        self.bound_account: tuple[str, str] | None = None
+        self.before_create = None
 
     # --- transport ---
 
-    def _post(self, message: dict, *, expect_reply: bool = True) -> dict | None:
+    def _post(self, message: dict, *, expect_reply: bool = True, allow_transport_retry: bool = True) -> dict | None:
         if self._token is None:
             self._token = meshy_auth.access_token(self.tick, interactive=self.interactive)
         refreshed = False
-        for attempt in range(MAX_RETRIES + 1):
+        max_attempts = (MAX_RETRIES + 1) if allow_transport_retry else 1
+        attempt = 0
+        while attempt < max_attempts:
+            # A refresh or interactive sign-in can replace the bearer even during a create's 401 retry.
+            if self.bound_account is not None:
+                meshy_auth.check_bearer(self.bound_account, self.resource, self._token)
+            if self.before_create and message.get("method") == "tools/call":
+                name = message["params"]["name"]
+                if name in CREATE_TOOLS:
+                    self.before_create(name)
             headers = {
                 "Authorization": "Bearer " + self._token,
                 "Accept": "application/json, text/event-stream",
@@ -66,22 +96,35 @@ class Client:
                 status, response_headers, payload = meshy_auth.http("POST", self.resource, body=message,
                                                                     headers=headers, timeout=90)
             except (URLError, OSError, TimeoutError):
-                if attempt == MAX_RETRIES:
+                attempt += 1
+                if attempt >= max_attempts:
                     raise NetworkError("Could not reach Meshy") from None
-                time.sleep(2 ** attempt)
+                self.pause(2 ** (attempt - 1))
                 continue
             if status == 401 and not refreshed and "invalid_token" in response_headers.get("www-authenticate", ""):
                 refreshed = True
-                self._token = meshy_auth.access_token(self.tick, rejected=self._token, interactive=self.interactive)
+                try:
+                    self._token = meshy_auth.access_token(self.tick, rejected=self._token, interactive=self.interactive)
+                except Exception as error:
+                    # Only this refresh is known to be between a definitive rejection and any retry.
+                    # A failure of the next HTTP request must retain the pending create.
+                    if (not allow_transport_retry and message.get("method") == "tools/call"
+                            and message["params"]["name"] in CREATE_TOOLS):
+                        raise CreateRejected("Meshy rejected this step and could not refresh the sign-in. "
+                                             "Check your sign-in and recover any earlier step.") from error
+                    raise
                 continue
             if status == 401:
                 self._token = None
                 raise meshy_auth.SignInRequired("Meshy refused the sign-in; run the Meshy Sign In card again")
             if status == 403:
                 raise RuntimeError("Meshy refused this request (403); an API key with an IP allowlist cannot be used")
-            if status in (429, 503) and attempt < MAX_RETRIES:
+            if status == 429 or status >= 500:
+                attempt += 1
+                if attempt >= max_attempts:
+                    raise NetworkError(f"Meshy is not answering just now (HTTP {status})")
                 delay = response_headers.get("retry-after", "")
-                time.sleep(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** attempt)
+                self.pause(min(float(delay), 30.0) if delay.replace(".", "", 1).isdigit() else 2 ** (attempt - 1))
                 continue
             if status == 202 and not expect_reply:
                 return None
@@ -90,9 +133,12 @@ class Client:
             return _reply(response_headers.get("content-type", ""), payload, message.get("id"))
         raise RuntimeError("Meshy MCP kept refusing the request; try again later")
 
-    def _rpc(self, method: str, params: dict | None = None) -> dict:
+    def _rpc(self, method: str, params: dict | None = None, *, allow_transport_retry: bool = True) -> dict:
         request_id = next(_ids)
-        reply = self._post({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+        reply = self._post(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}},
+            allow_transport_retry=allow_transport_retry,
+        )
         if reply is None:
             raise RuntimeError(f"Meshy MCP gave no answer to {method}")
         if "error" in reply:
@@ -128,14 +174,17 @@ class Client:
         if not self._initialized:
             self.initialize()
         try:
-            result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+            result = self._rpc(
+                "tools/call",
+                {"name": name, "arguments": arguments},
+                allow_transport_retry=(name not in CREATE_TOOLS),
+            )
         except RpcError as error:
             if error.code == INVALID_PARAMS and "unknown tool" in str(error):
                 raise ToolUnavailable(f"Meshy is not offering {name} right now. Try again later; if it keeps "
                                       "happening, update Meshy for Unreal Canvas.") from None
             raise
         texts = [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
-        self.note = _note(texts)
         if result.get("isError"):
             raise ToolError(f"{name}: " + (" ".join(texts).strip() or "refused by Meshy"))
         if isinstance(result.get("structuredContent"), dict):
@@ -148,18 +197,6 @@ class Client:
             if isinstance(value, dict):
                 return value
         return {"text": "\n".join(texts)}
-
-
-def _note(texts: list[str]) -> str:
-    """The note in a tool answer's text, which is the note followed by the answer as one line of JSON."""
-    lines = [line.strip() for line in "\n".join(texts).strip().splitlines() if line.strip()]
-    if lines:
-        try:
-            json.loads(lines[-1])
-            lines.pop()
-        except ValueError:
-            pass
-    return "\n".join(lines)
 
 
 def _reply(content_type: str, payload: bytes, request_id) -> dict | None:

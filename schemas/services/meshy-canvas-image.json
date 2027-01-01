@@ -34,20 +34,12 @@
           "label": "Meshy latest"
         },
         {
+          "value": "meshy-7.5",
+          "label": "Meshy 7.5"
+        },
+        {
           "value": "meshy-7.1",
           "label": "Meshy 7.1"
-        },
-        {
-          "value": "meshy-7",
-          "label": "Meshy 7"
-        },
-        {
-          "value": "meshy-6",
-          "label": "Meshy 6"
-        },
-        {
-          "value": "meshy-6-lite",
-          "label": "Meshy 6 Lite (draft)"
         },
         {
           "value": "meshy-t2.5",
@@ -67,19 +59,15 @@
       "options": [
         {
           "value": "",
-          "label": "Same as the model (Meshy 7 texture for 7.1)"
+          "label": "Default (Meshy 7 texture)"
         },
         {
           "value": "meshy-7",
-          "label": "Meshy 7 texture (PBR, up to 8K)"
+          "label": "Meshy 7 texture (PBR)"
         },
         {
           "value": "meshy-n1",
           "label": "Meshy N1 texture (base color from the image)"
-        },
-        {
-          "value": "meshy-6-lite",
-          "label": "Meshy 6 Lite texture"
         }
       ]
     },
@@ -114,11 +102,11 @@
         },
         {
           "value": "2k",
-          "label": "2K, finer (Meshy 7, paid plans, more credits)"
+          "label": "2K, finer (Meshy 7.5 or 7.1, paid plans, more credits)"
         },
         {
           "value": "4k",
-          "label": "4K, finest (Meshy 7.1, paid plans, more credits)"
+          "label": "4K, finest (Meshy 7.5 or 7.1, paid plans, more credits)"
         }
       ]
     },
@@ -134,14 +122,14 @@
         },
         {
           "value": "quad",
-          "label": "Quads (remeshes)"
+          "label": "Quads"
         }
       ]
     },
     {
       "type": "number",
       "key": "target_polycount",
-      "label": "Face count (0 = model default; otherwise remeshes)",
+      "label": "Face count (0 = model default)",
       "min": 0,
       "max": 300000,
       "step": 1000,
@@ -167,6 +155,20 @@
           "label": "A-pose"
         }
       ]
+    },
+    {
+      "type": "text",
+      "key": "recovery_id",
+      "label": "Recover saved task ID",
+      "default": "",
+      "placeholder": "Optional: paste a saved ID from Meshy Recover Task"
+    },
+    {
+      "type": "text",
+      "key": "confirm_new",
+      "label": "One-time new-run code",
+      "default": "",
+      "placeholder": "Optional: paste a one-time code shown when an unfinished task exists"
     }
   ],
   "pins": [],
@@ -183,7 +185,9 @@
       "topology": "{{params.topology}}",
       "target_polycount": "{{params.target_polycount}}",
       "pose_mode": "{{params.pose_mode}}",
-      "geometry_resolution": "{{params.geometry_resolution}}"
+      "geometry_resolution": "{{params.geometry_resolution}}",
+      "recovery_id": "{{params.recovery_id}}",
+      "confirm_new": "{{params.confirm_new}}"
     },
     "outputs": {
       "mesh": "glb_path"

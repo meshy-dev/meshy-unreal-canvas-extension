@@ -28,7 +28,7 @@
     },
     "motion_task_id": {
      "type": "string",
-     "description": "the task_id of a succeeded text_to_motion task (task_type motion); give this or action_ids"
+     "description": "the task_id of a succeeded text_to_motion or video_to_motion task (task_type motion); give this or action_ids"
     }
    },
    "required": [
@@ -89,7 +89,7 @@
     },
     "size_bytes": {
      "type": "integer",
-     "description": "the file's exact size in bytes: at most 20000000 for an image and 104857600 for a model",
+     "description": "the file's exact size in bytes (wc -c < file): at most 20000000 for an image and 104857600 for a model",
      "minimum": 1
     }
    },
@@ -163,8 +163,18 @@
       "fbx",
       "obj",
       "usdz",
-      "stl"
+      "stl",
+      "3mf",
+      "blend"
      ]
+    },
+    "consumer": {
+     "type": "string",
+     "description": "the DCC program the file goes to, as dcc:<program> (dcc:blender, dcc:painter); leave it out unless the client hands the file to one, as Meshy DCC Core does"
+    },
+    "no_zip": {
+     "type": "boolean",
+     "description": "true asks for the one model file instead of a zip of it where the file is one (an untextured OBJ or STL); leave it out unless the program the file goes to opens no zip"
     },
     "animation": {
      "type": "string",
@@ -187,6 +197,10 @@
     "url": {
      "type": "string",
      "description": "the file's download link; it expires within two days"
+    },
+    "file_name": {
+     "type": "string",
+     "description": "a short file name to save the file under, with the file's own extension (an OBJ or STL can come as a .zip)"
     }
    },
    "required": [
@@ -237,7 +251,7 @@
       },
       "texture": {
        "type": "object",
-       "description": "texture_model's credits by ai_model, then texture_resolution",
+       "description": "a texture's credits by texture model, then texture_resolution, which every texture model bills alike, listed or not: texture_model's, text_to_3d_refine's, and a textured image_to_3d's at 2k",
        "additionalProperties": {
         "type": "object",
         "additionalProperties": {
@@ -247,14 +261,14 @@
       },
       "geometry": {
        "type": "object",
-       "description": "an untextured model's credits by the ai_model of text_to_3d_preview and image_to_3d; texturing it adds text_to_3d_refine's",
+       "description": "an untextured model's credits by the ai_model of text_to_3d_preview and image_to_3d; texturing it adds its texture model's credits in texture",
        "additionalProperties": {
         "type": "integer"
        }
       },
       "geometry_resolution": {
        "type": "object",
-       "description": "the credits an Ultra geometry_resolution adds to a meshy-7.1 or meshy-7 model, by its value",
+       "description": "the credits an Ultra geometry_resolution adds to a meshy-7.5, meshy-7.1 or meshy-7 model, by its value",
        "additionalProperties": {
         "type": "integer"
        }
@@ -272,6 +286,104 @@
       "geometry",
       "geometry_resolution"
      ],
+     "additionalProperties": false
+    },
+    "downloads": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "plan": {
+       "type": "string",
+       "description": "the plan the downloads are counted by, such as free, starter or pro"
+      },
+      "unlimited": {
+       "type": "boolean",
+       "description": "the plan does not count downloads; the counts are then 0"
+      },
+      "period_left": {
+       "type": "integer",
+       "description": "downloads left of this period's"
+      },
+      "period_limit": {
+       "type": "integer",
+       "description": "downloads the plan gives each period"
+      },
+      "period_end": {
+       "type": "string",
+       "description": "when this period ends and the next one's downloads start, RFC 3339"
+      },
+      "extra_left": {
+       "type": "integer",
+       "description": "extra downloads left beside the period's"
+      }
+     },
+     "description": "the user's own models their plan may still download, read now; absent when they could not be read",
+     "required": [
+      "plan",
+      "unlimited",
+      "period_left",
+      "period_limit",
+      "extra_left"
+     ],
+     "additionalProperties": false
+    },
+    "other_prices": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "remesh_model": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      },
+      "resize_model": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "description": "only where this tool is served"
+      },
+      "check_rigging": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      },
+      "rig_model": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "description": "its walking and running animations included"
+      },
+      "animate_model": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "description": "for each action, a motion counting as one"
+      },
+      "text_to_motion": {
+       "type": "object",
+       "description": "by mode, prime or swift",
+       "additionalProperties": {
+        "type": "integer"
+       }
+      },
+      "video_to_motion": {
+       "type": [
+        "null",
+        "integer"
+       ],
+       "description": "for each second of video; only where this tool is served"
+      }
+     },
+     "description": "the credits of the other tools here, by tool name",
      "additionalProperties": false
     }
    },
@@ -293,6 +405,12 @@
     "task_type": {
      "type": "string",
      "description": "optional and not needed"
+    },
+    "wait_seconds": {
+     "type": "integer",
+     "description": "seconds to wait in this call for a PENDING, IN_PROGRESS or CREATING task to finish, 0 (the default) to 45: it answers as soon as the task finishes, or at the end with its progress",
+     "minimum": 0,
+     "maximum": 45
     }
    },
    "required": [
@@ -343,6 +461,18 @@
     "texturable": {
      "type": "boolean",
      "description": "a succeeded untextured model that texture_model can texture"
+    },
+    "remeshable": {
+     "type": "boolean",
+     "description": "a succeeded model that can be remeshed here; absent where it cannot, or where remeshing is not offered"
+    },
+    "riggable": {
+     "type": "boolean",
+     "description": "a succeeded model that can be rigged here; absent where it cannot, or where rigging is not offered"
+    },
+    "animation_type": {
+     "type": "string",
+     "description": "a rigged or animated character's skeleton: biped (a humanoid), quadruped (a four-legged animal) or other; a movement made from words plays on a biped alone; absent for any other task, or where not offered"
     },
     "image_urls": {
      "type": [
@@ -414,9 +544,96 @@
      "type": "string",
      "description": "not in list_tasks: standard, 2k or 4k, the geometry pass a Meshy 7 High Detail model ran"
     },
+    "topology": {
+     "type": "string",
+     "description": "not in list_tasks: triangle or quad, a model's mesh now; texture_model's meshy-n1 keeps a meshy-t3-preview model's quads; absent where not offered"
+    },
     "ui_enabled": {
      "type": "boolean",
      "description": "whether the Meshy UI may act; when false it shows a static card and the data tools still work"
+    },
+    "rigging_check": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "riggable": {
+       "type": "boolean",
+       "description": "whether rig_model can rig the model"
+      },
+      "animation_type": {
+       "type": "string",
+       "description": "the skeleton the model fits, biped, quadruped or other; rig_model takes biped or quadruped as its animation_type"
+      },
+      "animatable": {
+       "type": "boolean",
+       "description": "whether the animation library's actions can drive it once rigged"
+      },
+      "reasons": {
+       "type": [
+        "null",
+        "array"
+       ],
+       "items": {
+        "type": "object",
+        "properties": {
+         "code": {
+          "type": "string",
+          "description": "not_a_character, unsupported_body_type, multiple_subjects, has_base, not_standing, limbs_not_separated, facing_away or too_many_faces"
+         },
+         "message": {
+          "type": "string",
+          "description": "what is wrong and how to fix it"
+         }
+        },
+        "required": [
+         "code",
+         "message"
+        ],
+        "additionalProperties": false
+       },
+       "description": "why it cannot be rigged; empty when it can"
+      }
+     },
+     "description": "once a check_rigging task (task_type rig-check) SUCCEEDED: its answer",
+     "required": [
+      "riggable",
+      "animation_type",
+      "animatable",
+      "reasons"
+     ],
+     "additionalProperties": false
+    },
+    "printability": {
+     "type": "string",
+     "description": "once a printability check (task_type print-check) SUCCEEDED: its verdict, such as healthy, warning or error; absent where not offered"
+    },
+    "low_poly_task_id": {
+     "type": "string",
+     "description": "the task id of the low-poly companion made with this model, once it is made: get_task lists its formats; absent where not offered"
+    },
+    "download_charge": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "pool": {
+       "type": "string",
+       "description": "monthly, one of the downloads the user has this period, or extra, one of the user's extra downloads"
+      },
+      "left": {
+       "type": "integer",
+       "description": "how many downloads of that pool the user has left now"
+      }
+     },
+     "description": "what one download of this succeeded model spends, read at this moment: which of the user's downloads it uses and how many of them are left; absent where a download spends none that is counted, where the user's plan cannot download this model, where it could not be read, and where not offered",
+     "required": [
+      "pool",
+      "left"
+     ],
+     "additionalProperties": false
     }
    },
    "required": [
@@ -476,23 +693,25 @@
     },
     "ai_model": {
      "type": "string",
-     "description": "the geometry model: latest (the default), meshy-7.1, meshy-7, meshy-6 or meshy-6-lite, or the smart topology models meshy-t2.5 and meshy-t2, which make a low-poly triangle mesh at target_polycount faces; see the guide in the tool description",
+     "description": "the geometry model: latest (the default, Meshy 7.5 today), or by name meshy-7.5, meshy-7.1 or meshy-7; or a smart topology model, meshy-smart-topology-latest (Meshy T3 Preview today) or by name meshy-t3-preview, meshy-t2.5 or meshy-t2, which make a low-poly mesh at target_polycount faces, meshy-smart-topology-latest and meshy-t3-preview in quads unless topology is triangle, the others in triangles; a game asset or a face-count budget takes smart topology, never a latest model remeshed down; see the guide in the tool description",
      "enum": [
       "latest",
+      "meshy-smart-topology-latest",
+      "meshy-7.5",
       "meshy-7.1",
       "meshy-7",
-      "meshy-6",
-      "meshy-6-lite",
+      "meshy-t3-preview",
       "meshy-t2.5",
       "meshy-t2"
      ]
     },
     "topology": {
      "type": "string",
-     "description": "quad or triangle (the default); smart topology makes triangles alone, and meshy-n1 takes no quad remesh"
+     "description": "quad or triangle (the default, but quad on meshy-smart-topology-latest and meshy-t3-preview); meshy-t2.5 and meshy-t2 make triangles alone, and meshy-n1 takes no quad remesh, while it keeps the quads meshy-smart-topology-latest and meshy-t3-preview make"
     },
     "texture_prompt": {
-     "type": "string"
+     "type": "string",
+     "maxLength": 800
     },
     "enable_pbr": {
      "type": [
@@ -508,7 +727,7 @@
     },
     "geometry_resolution": {
      "type": "string",
-     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; meshy-7.1 or meshy-7 only, 4k on meshy-7.1 from one image. Not on the free plan"
+     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; latest, meshy-7.5, meshy-7.1 or meshy-7 only, 4k not on meshy-7 and from one image. Not on the free plan"
     },
     "image_upload_id": {
      "type": "string",
@@ -516,11 +735,10 @@
     },
     "texture_model": {
      "type": "string",
-     "description": "the texture model, picked apart from the geometry; default the geometry's own. meshy-n1 makes a 2k base color texture from the image alone: no texture_prompt, enable_pbr or quad remesh. Ignored when should_texture is false",
+     "description": "the texture model, picked apart from the geometry; default meshy-7, on every geometry. meshy-n1 makes a 2k base color texture from the image alone: no texture_prompt, enable_pbr or quad remesh, and on meshy-smart-topology-latest or meshy-t3-preview it keeps the mesh's quads or, with topology triangle, its triangles. Ignored when should_texture is false",
      "enum": [
       "meshy-7",
-      "meshy-n1",
-      "meshy-6-lite"
+      "meshy-n1"
      ]
     },
     "target_polycount": {
@@ -528,7 +746,7 @@
       "null",
       "integer"
      ],
-     "description": "the face count: meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000"
+     "description": "the face count: meshy-smart-topology-latest and meshy-t3-preview (100 to 15000 quads, default 7500; with topology triangle 100 to 30000, default 15000), meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000. For a web page, product page, AR or e-commerce model, set a face budget here when creating it (one that suits the use if the user gave none) rather than remeshing afterwards"
     },
     "pose_mode": {
      "type": "string",
@@ -536,6 +754,18 @@
      "enum": [
       "t-pose",
       "a-pose"
+     ]
+    },
+    "auto_size": {
+     "type": "boolean",
+     "description": "true makes the model real-sized: the object's real height is estimated from the model and the model scaled to it, in meters, its origin at origin_at; with no estimate it keeps its size. For a real object when the user gave no size; for a size they gave, leave it out and call resize_model afterwards"
+    },
+    "origin_at": {
+     "type": "string",
+     "description": "bottom (the default) or center: where the real-sized model's origin is; only with auto_size true",
+     "enum": [
+      "bottom",
+      "center"
      ]
     }
    },
@@ -621,6 +851,18 @@
     "image_upload_id": {
      "type": "string",
      "description": "a picture from the user's computer, uploaded with create_upload (purpose image); give exactly one of image_url, image_file and image_upload_id"
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "a Nano Banana model; leave it out for the default model",
+     "enum": [
+      "nano-banana",
+      "nano-banana-2",
+      "nano-banana-2-lite",
+      "nano-banana-2-1",
+      "nano-banana-3",
+      "nano-banana-pro"
+     ]
     }
    },
    "required": [
@@ -673,6 +915,14 @@
      "description": "how many actions to give, 1 to 200; default 50",
      "minimum": 1,
      "maximum": 200
+    },
+    "rig_type": {
+     "type": "string",
+     "description": "biped or quadruped: only the library's actions that play on that rig",
+     "enum": [
+      "biped",
+      "quadruped"
+     ]
     }
    },
    "additionalProperties": false
@@ -749,11 +999,12 @@
     },
     "filter": {
      "type": "string",
-     "description": "models only: all (the default), untextured or textured",
+     "description": "models only: all (the default), untextured, textured or animation (rigged characters and their animations)",
      "enum": [
       "all",
       "untextured",
-      "textured"
+      "textured",
+      "animation"
      ]
     },
     "page": {
@@ -818,6 +1069,18 @@
        "texturable": {
         "type": "boolean",
         "description": "a succeeded untextured model that texture_model can texture"
+       },
+       "remeshable": {
+        "type": "boolean",
+        "description": "a succeeded model that can be remeshed here; absent where it cannot, or where remeshing is not offered"
+       },
+       "riggable": {
+        "type": "boolean",
+        "description": "a succeeded model that can be rigged here; absent where it cannot, or where rigging is not offered"
+       },
+       "animation_type": {
+        "type": "string",
+        "description": "a rigged or animated character's skeleton: biped (a humanoid), quadruped (a four-legged animal) or other; a movement made from words plays on a biped alone; absent for any other task, or where not offered"
        },
        "image_urls": {
         "type": [
@@ -888,6 +1151,10 @@
        "geometry_resolution": {
         "type": "string",
         "description": "not in list_tasks: standard, 2k or 4k, the geometry pass a Meshy 7 High Detail model ran"
+       },
+       "topology": {
+        "type": "string",
+        "description": "not in list_tasks: triangle or quad, a model's mesh now; texture_model's meshy-n1 keeps a meshy-t3-preview model's quads; absent where not offered"
        }
       },
       "required": [
@@ -959,12 +1226,11 @@
     },
     "ai_model": {
      "type": "string",
-     "description": "the geometry model: latest (the default, Meshy 7), meshy-7, meshy-6 or meshy-6-lite",
+     "description": "the geometry model: latest (the default, Meshy 7.5 today), meshy-7.5 or meshy-7",
      "enum": [
       "latest",
-      "meshy-7",
-      "meshy-6",
-      "meshy-6-lite"
+      "meshy-7.5",
+      "meshy-7"
      ]
     },
     "topology": {
@@ -980,7 +1246,7 @@
       "null",
       "integer"
      ],
-     "description": "the remesh's face count, 100 to 300000",
+     "description": "the remesh's face count, 100 to 300000. For a web page, product page, AR or e-commerce model, set a face budget here when creating it (one that suits the use if the user gave none) rather than remeshing afterwards",
      "minimum": 100,
      "maximum": 300000
     },
@@ -992,7 +1258,8 @@
     },
     "texture_prompt": {
      "type": "string",
-     "description": "what the texture should look like, up to 800 characters"
+     "description": "what the texture should look like, up to 800 characters",
+     "maxLength": 800
     },
     "enable_pbr": {
      "type": [
@@ -1018,6 +1285,18 @@
      "enum": [
       "t-pose",
       "a-pose"
+     ]
+    },
+    "auto_size": {
+     "type": "boolean",
+     "description": "true makes the model real-sized: the object's real height is estimated from the model and the model scaled to it, in meters, its origin at origin_at; with no estimate it keeps its size. For a real object when the user gave no size; for a size they gave, leave it out and call resize_model afterwards"
+    },
+    "origin_at": {
+     "type": "string",
+     "description": "bottom (the default) or center: where the real-sized model's origin is; only with auto_size true",
+     "enum": [
+      "bottom",
+      "center"
      ]
     }
    },
@@ -1059,7 +1338,7 @@
     },
     "task_id": {
      "type": "string",
-     "description": "the model to remesh: a succeeded model a create tool here or Meshy's API made"
+     "description": "the model to remesh: one of the user's succeeded models"
     },
     "topology": {
      "type": "string",
@@ -1118,15 +1397,45 @@
     },
     "task_id": {
      "type": "string",
-     "description": "the character to rig: a succeeded, textured humanoid model a create tool here or Meshy's API made"
+     "description": "the character to rig: one of the user's succeeded models, textured or not, which check_rigging found riggable"
     },
     "height_meters": {
      "type": [
       "null",
       "number"
      ],
-     "description": "the character's height in meters; default 1.7",
+     "description": "the character's height in meters; leave it out unless the user names one",
      "exclusiveMinimum": 0
+    },
+    "skeleton_template": {
+     "type": "string",
+     "description": "a humanoid's skeleton, which names its bones and sets their hierarchy: the one the user's engine or tool expects, such as mixamo, ue5_mannequin, unity_humanoid or blender_rigify_basic_human; meshyrig is Meshy's own. Leave it out for the default, Mixamo's. The character's animations use the same skeleton",
+     "enum": [
+      "meshyrig",
+      "mixamo",
+      "ue5_mannequin",
+      "max_biped",
+      "unity_humanoid",
+      "maya_human_ik",
+      "blender_rigify_basic_human",
+      "cc5_hd_neutral_base",
+      "daz_genesis9"
+     ]
+    },
+    "include_fingers": {
+     "type": [
+      "null",
+      "boolean"
+     ],
+     "description": "true asks for finger bones in a humanoid's hands, on any skeleton_template: the rig has them where it finds the fingers' joints, so best on hands with clearly separated fingers. Not for a model made or remeshed with topology quad, which the API refuses"
+    },
+    "animation_type": {
+     "type": "string",
+     "description": "biped (the default), a humanoid, or quadruped, a four-legged animal: the animation_type check_rigging gives",
+     "enum": [
+      "biped",
+      "quadruped"
+     ]
     }
    },
    "required": [
@@ -1168,31 +1477,33 @@
     },
     "prompt": {
      "type": "string",
-     "description": "what to model, up to 800 characters"
+     "description": "what to model, up to 800 characters",
+     "maxLength": 800
     },
     "ai_model": {
      "type": "string",
-     "description": "the geometry model: latest (the default), meshy-7.1, meshy-7, meshy-6 or meshy-6-lite, or the smart topology models meshy-t2.5 and meshy-t2, which make a low-poly triangle mesh at target_polycount faces; see the guide in the tool description",
+     "description": "the geometry model: latest (the default, Meshy 7.5 today), or by name meshy-7.5, meshy-7.1 or meshy-7; or a smart topology model, meshy-smart-topology-latest (Meshy T3 Preview today) or by name meshy-t3-preview, meshy-t2.5 or meshy-t2, which make a low-poly mesh at target_polycount faces, meshy-smart-topology-latest and meshy-t3-preview in quads unless topology is triangle, the others in triangles; a game asset or a face-count budget takes smart topology, never a latest model remeshed down; see the guide in the tool description",
      "enum": [
       "latest",
+      "meshy-smart-topology-latest",
+      "meshy-7.5",
       "meshy-7.1",
       "meshy-7",
-      "meshy-6",
-      "meshy-6-lite",
+      "meshy-t3-preview",
       "meshy-t2.5",
       "meshy-t2"
      ]
     },
     "topology": {
      "type": "string",
-     "description": "quad or triangle (the default); smart topology makes triangles alone"
+     "description": "quad or triangle (the default, but quad on meshy-smart-topology-latest and meshy-t3-preview); meshy-t2.5 and meshy-t2 make triangles alone, and a meshy-n1 refine takes no preview remeshed to quads"
     },
     "target_polycount": {
      "type": [
       "null",
       "integer"
      ],
-     "description": "the face count: meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000"
+     "description": "the face count: meshy-smart-topology-latest and meshy-t3-preview (100 to 15000 quads, default 7500; with topology triangle 100 to 30000, default 15000), meshy-t2.5 (100 to 30000, default 15000) and meshy-t2 (100 to 15000, default 4000) make the model at it; on the other models it is the remesh's target, 100 to 300000. For a web page, product page, AR or e-commerce model, set a face budget here when creating it (one that suits the use if the user gave none) rather than remeshing afterwards"
     },
     "should_remesh": {
      "type": [
@@ -1202,7 +1513,7 @@
     },
     "geometry_resolution": {
      "type": "string",
-     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; meshy-7.1 or meshy-7 only, 4k on meshy-7.1 from one image. Not on the free plan"
+     "description": "standard (the default), 2k or 4k: Meshy 7's Ultra geometry passes, finer and slower, for prices.geometry_resolution more credits, kept whole unless should_remesh is true; latest, meshy-7.5, meshy-7.1 or meshy-7 only, 4k not on meshy-7 and from one image. Not on the free plan"
     },
     "pose_mode": {
      "type": "string",
@@ -1210,6 +1521,18 @@
      "enum": [
       "t-pose",
       "a-pose"
+     ]
+    },
+    "auto_size": {
+     "type": "boolean",
+     "description": "true makes the model real-sized: the object's real height is estimated from the model and the model scaled to it, in meters, its origin at origin_at; with no estimate it keeps its size. For a real object when the user gave no size; for a size they gave, leave it out and call resize_model afterwards"
+    },
+    "origin_at": {
+     "type": "string",
+     "description": "bottom (the default) or center: where the real-sized model's origin is; only with auto_size true",
+     "enum": [
+      "bottom",
+      "center"
      ]
     }
    },
@@ -1256,7 +1579,7 @@
     },
     "ai_model": {
      "type": "string",
-     "description": "the texture model, meshy-7, meshy-6, meshy-6-lite, latest (Meshy 7 today) or meshy-n1; default the preview's. meshy-n1 makes a 2k base color texture from a reference image alone: give texture_image_url (a meshy-7.1 or meshy-7 preview has one of its own), and no texture_prompt, enable_pbr, 4k or 8k; it takes no preview remeshed to quads"
+     "description": "the texture model, meshy-7, latest (Meshy 7 today) or meshy-n1; default the preview's. meshy-n1 makes a 2k base color texture from a reference image alone: give texture_image_url (a latest, meshy-7.5, meshy-7.1 or meshy-7 preview has one of its own), and no texture_prompt, enable_pbr, 4k or 8k; it takes no preview remeshed to quads, and keeps the quads of a meshy-smart-topology-latest or meshy-t3-preview preview"
     },
     "enable_pbr": {
      "type": [
@@ -1265,7 +1588,8 @@
      ]
     },
     "texture_prompt": {
-     "type": "string"
+     "type": "string",
+     "maxLength": 800
     },
     "texture_image_url": {
      "type": "string"
@@ -1273,6 +1597,18 @@
     "texture_resolution": {
      "type": "string",
      "description": "2k, 4k or 8k"
+    },
+    "auto_size": {
+     "type": "boolean",
+     "description": "true makes the model real-sized: the object's real height is estimated from the model and the model scaled to it, in meters, its origin at origin_at; with no estimate it keeps its size. For a real object when the user gave no size; for a size they gave, leave it out and call resize_model afterwards"
+    },
+    "origin_at": {
+     "type": "string",
+     "description": "bottom (the default) or center: where the real-sized model's origin is; only with auto_size true",
+     "enum": [
+      "bottom",
+      "center"
+     ]
     }
    },
    "required": [
@@ -1327,6 +1663,18 @@
       "3:4",
       "3:2",
       "2:3"
+     ]
+    },
+    "ai_model": {
+     "type": "string",
+     "description": "a Nano Banana model; leave it out for the default model",
+     "enum": [
+      "nano-banana",
+      "nano-banana-2",
+      "nano-banana-2-lite",
+      "nano-banana-2-1",
+      "nano-banana-3",
+      "nano-banana-pro"
      ]
     }
    },
@@ -1432,11 +1780,12 @@
     },
     "ai_model": {
      "type": "string",
-     "description": "meshy-7 (the default), meshy-6, meshy-6-lite, latest (Meshy 7 today) or meshy-n1 (a 2k base color texture from reference images alone)"
+     "description": "meshy-7 (the default), latest (Meshy 7 today) or meshy-n1 (a 2k base color texture from reference images alone)"
     },
     "texture_prompt": {
      "type": "string",
-     "description": "what the texture should look like, up to 800 characters; give this, texture_image_url or texture_image_upload_id; meshy-n1 takes none"
+     "description": "what the texture should look like, up to 800 characters; give this, texture_image_url or texture_image_upload_id; meshy-n1 takes none",
+     "maxLength": 800
     },
     "texture_image_url": {
      "type": "string",
