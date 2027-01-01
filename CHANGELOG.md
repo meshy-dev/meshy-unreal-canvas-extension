@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.2] - 2026-12-25
+## [0.1.2] - 2027-01-01
 
 ### Fixed
 
@@ -11,7 +11,7 @@
 - **Meshy Recover Task** returns all pictures from a saved image task, including recent results.
   The first picture is active. The others are available as separate versions.
 - Refreshing tasks, choosing **Start new once** and searching for animations no longer register
-  as pending generations. The Inspector can remount during Run without losing the selected task.
+  as pending generations. The Inspector can retain the selected task when it reloads during a run.
 - Text to 3D keeps a completed task available until the card acknowledges the model. If Canvas
   cannot import it afterward, use **Show recent results** in **Meshy Recover Task** to download it.
 - Paid runs stop if the account or site changes during sign-in or cannot be confirmed. A second click
@@ -32,8 +32,8 @@
 - Standalone **Meshy Recover Task** card for manual recovery across all eight card types (plus direct
   **Recover saved task ID** compatibility on the three built-in cards): list and select unfinished tasks
   for your current account with task type, timestamp and status. An empty list shows a message in the card.
-  If the card cannot read the worker result, refresh to retry the task. After the card receives the
-  file path, the task leaves the unfinished list. If Canvas fails to import it, choose **Show recent
+  If the card cannot read the worker result, refresh to retry the task. Once the card acknowledges a
+  completed result, it normally leaves the list. If Canvas fails to import it, choose **Show recent
   results** on the recovery card, select the result and run the card again. This works after a refresh
   or reopening the canvas. Downloading a recent result never starts a paid step.
   Recovery never starts a new first step or silently enters a second paid step. Only **Meshy Recover Task**
@@ -74,6 +74,20 @@
 - Meshy Remesh, Meshy Auto-Rig and library actions in Meshy Animate no longer repeat an old failure for 30
   days after a create that failed, and make a new result when the first one was deleted on meshy.ai.
 - Meshy Account Status shows the downloads you have left again.
+
+### Known issues
+
+- If a nested Graph cannot pick up a generation, do not rerun the outer Graph. Rerunning can spend
+  credits again. In **Meshy Recover Task**, check **Show recent results** for each model first, then check
+  unfinished tasks and your Meshy workspace.
+- For a preview already waiting for texture approval, choose **Approve next paid step** before
+  downloading if you want to texture it as part of the same task. Downloading just the preview
+  can archive it. Connect the downloaded model to **Meshy Retexture** for a separate paid texture
+  without generating another preview.
+- If the preview is still unfinished but the recovery card keeps asking you to select a task,
+  add a **Meshy Recover Task** card that has never run. On the original account and site, refresh
+  unfinished tasks and select the original preview. If you want to pay for texturing, check
+  **Approve next paid step** again and click **Run** once.
 
 ## [0.1.1] - 2026-12-03
 
